@@ -1,16 +1,15 @@
 palobar is a cheap clone of GNOME visual style for niri, and a niri-control-center.
 
-I am copying top bar & quick settings.
+I am copying top bar & quick settings. dash-to-dock is possible.
+appindicator & clipboard history are included.
 
 ![bar](screenshot/top-bar.png)
 
-While in niri overview mode, typing triggers the launcher
-
-* a search entry appears
-* a dock appears, allows to click on app
-* if user types, apps appear.
+While in niri overview mode, it behaves like gnome.
 
 ![launcher](screenshot/launcher.png)
+
+the control center allows to check or run various services. It allows to edit global shortcuts.
 
 <details>
 <summary>Settings</summary>
