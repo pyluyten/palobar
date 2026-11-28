@@ -1,0 +1,296 @@
+mod niri;
+
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use std::cell::RefCell;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct WindowId(u64);
+
+#[cfg(test)]
+impl WindowId {
+    pub(crate) fn for_test(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WorkspaceId(u64);
+
+impl fmt::Display for WorkspaceId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::str::FromStr for WorkspaceId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Workspace {
+    pub id: WorkspaceId,
+    pub idx: u64,
+    pub name: Option<String>,
+    pub output: Option<String>,
+    pub is_active: bool,
+    pub is_focused: bool,
+    pub is_urgent: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub id: WindowId,
+    pub workspace_id: Option<WorkspaceId>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub pid: Option<u32>,
+    pub is_focused: bool,
+    pub layout_position: Option<(u64, u64)>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Action {
+    FocusWorkspace(WorkspaceId),
+    PreviousWorkspace,
+    NextWorkspace,
+    FocusColumnLeft,
+    FocusColumnRight,
+    CloseOverview,
+    FocusWindow(WindowId),
+    CloseWindow(WindowId),
+    MoveWindowToWorkspace(WindowId, WorkspaceId),
+    SetWorkspaceName(WorkspaceId, Option<String>),
+}
+
+#[derive(Debug)]
+pub(crate) enum Error {
+    Unavailable,
+    Request(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => {
+                formatter.write_str("No supported compositor connection is available.")
+            }
+            Self::Request(message) => message.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+type EventHandler = Rc<dyn Fn(Event)>;
+type EventFuture = Pin<Box<dyn Future<Output = Result<()>>>>;
+
+pub(crate) trait Compositor: Send + Sync {
+    fn workspaces(&self) -> Result<Vec<Workspace>>;
+    fn windows(&self) -> Result<Vec<Window>>;
+    fn execute(&self, action: Action) -> Result<()>;
+    fn events(&self, handler: EventHandler) -> EventFuture;
+}
+
+pub(crate) fn active() -> Result<Box<dyn Compositor>> {
+    match niri::Niri::detect() {
+        Some(backend) => Ok(Box::new(backend)),
+        None => Err(Error::Unavailable),
+    }
+}
+
+pub(crate) fn execute(action: Action) -> Result<()> {
+    active()?.execute(action)
+}
+
+pub(crate) fn dispatch(action: Action) {
+    glib::spawn_future_local(async move {
+        match gio::spawn_blocking(move || execute(action)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("[compositor] {error}"),
+            Err(_) => eprintln!("[compositor] Action worker failed"),
+        }
+    });
+}
+
+pub(crate) enum Event {
+    Workspaces(Vec<Workspace>),
+    WorkspaceActivated { id: WorkspaceId, focused: bool },
+    Windows(Vec<Window>),
+    WindowChanged(Window),
+    WindowClosed(WindowId),
+    WindowFocused(Option<WindowId>),
+    Overview(bool),
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub workspaces: Vec<Workspace>,
+    pub windows: Vec<Window>,
+    pub overview_open: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    Initial,
+    Workspaces,
+    Windows,
+    WindowClosed(WindowId),
+    Overview,
+    Disconnected,
+}
+
+impl State {
+    fn apply(&mut self, event: Event) -> Change {
+        match event {
+            Event::Workspaces(mut workspaces) => {
+                workspaces.sort_by_key(|workspace| workspace.idx);
+                self.workspaces = workspaces;
+                Change::Workspaces
+            }
+            Event::WorkspaceActivated { id, focused } => {
+                if let Some(target) = self.workspaces.iter().find(|workspace| workspace.id == id) {
+                    let output = target.output.clone();
+                    for workspace in &mut self.workspaces {
+                        if workspace.output == output {
+                            workspace.is_active = workspace.id == id;
+                        }
+                        if focused {
+                            workspace.is_focused = workspace.id == id;
+                        }
+                    }
+                }
+                Change::Workspaces
+            }
+            Event::Windows(windows) => {
+                self.windows = windows;
+                Change::Windows
+            }
+            Event::WindowChanged(window) => {
+                if let Some(existing) = self.windows.iter_mut().find(|item| item.id == window.id) {
+                    *existing = window;
+                } else {
+                    self.windows.push(window);
+                }
+                Change::Windows
+            }
+            Event::WindowClosed(id) => {
+                self.windows.retain(|window| window.id != id);
+                Change::WindowClosed(id)
+            }
+            Event::WindowFocused(id) => {
+                for window in &mut self.windows {
+                    window.is_focused = Some(window.id) == id;
+                }
+                Change::Windows
+            }
+            Event::Overview(open) => {
+                self.overview_open = open;
+                Change::Overview
+            }
+        }
+    }
+}
+
+type Observer = dyn Fn(&State, Change);
+
+pub(crate) struct Live {
+    state: RefCell<State>,
+    observers: RefCell<Vec<Weak<Observer>>>,
+    reader: RefCell<Option<glib::JoinHandle<()>>>,
+}
+
+impl Live {
+    pub fn overview_open(&self) -> bool {
+        self.state.borrow().overview_open
+    }
+
+    fn notify(&self, change: Change) {
+        let callbacks: Vec<_> = {
+            let mut observers = self.observers.borrow_mut();
+            observers.retain(|callback| callback.strong_count() != 0);
+            observers.iter().filter_map(Weak::upgrade).collect()
+        };
+        let state = self.state.borrow();
+        for callback in callbacks {
+            callback(&state, change);
+        }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.get_mut().take() {
+            reader.abort();
+        }
+    }
+}
+
+thread_local! {
+    static LIVE: RefCell<Weak<Live>> = RefCell::new(Weak::new());
+}
+
+pub(crate) fn live() -> Rc<Live> {
+    LIVE.with(|slot| {
+        if let Some(existing) = slot.borrow().upgrade() {
+            return existing;
+        }
+        let live = Rc::new(Live {
+            state: RefCell::default(),
+            observers: RefCell::default(),
+            reader: RefCell::default(),
+        });
+        slot.replace(Rc::downgrade(&live));
+        let weak = Rc::downgrade(&live);
+        let reader = glib::spawn_future_local(async move {
+            loop {
+                let Ok(backend) = active() else { break };
+                let weak_events = weak.clone();
+                let _ = backend
+                    .events(Rc::new(move |event| {
+                        if let Some(live) = weak_events.upgrade() {
+                            let change = live.state.borrow_mut().apply(event);
+                            live.notify(change);
+                        }
+                    }))
+                    .await;
+                if let Some(live) = weak.upgrade() {
+                    live.state.replace(State::default());
+                    live.notify(Change::Disconnected);
+                } else {
+                    break;
+                }
+                glib::timeout_future(Duration::from_secs(1)).await;
+            }
+        });
+        live.reader.replace(Some(reader));
+        live
+    })
+}
+
+pub(crate) fn observe(
+    window: &gtk::ApplicationWindow,
+    callback: impl Fn(&State, Change) + 'static,
+) {
+    let live = live();
+    let callback: Rc<Observer> = Rc::new(callback);
+    callback(&live.state.borrow(), Change::Initial);
+    let mut observers = live.observers.borrow_mut();
+    observers.retain(|observer| observer.strong_count() != 0);
+    observers.push(Rc::downgrade(&callback));
+    drop(observers);
+    let observation = RefCell::new(Some((live, callback)));
+    window.connect_unrealize(move |_| {
+        observation.take();
+    });
+}

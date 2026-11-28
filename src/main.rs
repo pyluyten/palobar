@@ -2,6 +2,7 @@ mod background;
 mod bar;
 mod calendar;
 mod clipboard;
+mod compositor;
 mod config;
 mod dock;
 mod history;

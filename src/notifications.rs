@@ -1,3 +1,4 @@
+use crate::compositor::{self, Action, Window, WindowId};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -680,13 +681,7 @@ impl Notification {
     }
 }
 
-#[derive(Deserialize)]
-struct NotificationWindow {
-    id: u64,
-    app_id: Option<String>,
-}
-
-fn first_window_for(windows: &[NotificationWindow], app_id: &str) -> Option<u64> {
+fn first_window_for(windows: &[Window], app_id: &str) -> Option<WindowId> {
     let app_id = desktop_id(app_id);
     if app_id.is_empty() {
         return None;
@@ -700,23 +695,19 @@ fn first_window_for(windows: &[NotificationWindow], app_id: &str) -> Option<u64>
     })
 }
 
-async fn focus_window(app_id: &str) -> Result<bool, String> {
-    let windows = crate::quick_settings::command(&["niri", "msg", "--json", "windows"]).await?;
-    let windows: Vec<NotificationWindow> =
-        serde_json::from_str(&windows).map_err(|error| error.to_string())?;
-    let Some(id) = first_window_for(&windows, app_id) else {
-        return Ok(false);
-    };
-    crate::quick_settings::command(&[
-        "niri",
-        "msg",
-        "action",
-        "focus-window",
-        "--id",
-        &id.to_string(),
-    ])
-    .await?;
-    Ok(true)
+async fn focus_window(app_id: String) -> Result<bool, String> {
+    gio::spawn_blocking(move || -> compositor::Result<bool> {
+        let backend = compositor::active()?;
+        let windows = backend.windows()?;
+        let Some(id) = first_window_for(&windows, &app_id) else {
+            return Ok(false);
+        };
+        backend.execute(Action::FocusWindow(id))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "Window focus worker failed".to_owned())?
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn focus_target(
@@ -752,7 +743,7 @@ pub(crate) fn focus_target(
         };
         let (app_id, pending) = (app_id.clone(), pending.clone());
         glib::spawn_future_local(async move {
-            let result = focus_window(&app_id).await;
+            let result = focus_window(app_id).await;
             pending.set(false);
             match result {
                 Ok(true) => {
@@ -897,31 +888,29 @@ pub async fn dnd(toggle: bool) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_window_for, limit, History, NotificationWindow};
+    use super::{first_window_for, limit, History, Window};
+    use crate::compositor::WindowId;
 
     #[test]
     fn notification_selects_the_first_matching_window() {
+        let window = |id, app_id: Option<&str>| Window {
+            id: WindowId::for_test(id),
+            app_id: app_id.map(str::to_owned),
+            title: None,
+            pid: None,
+            workspace_id: None,
+            is_focused: false,
+            layout_position: None,
+        };
         let windows = [
-            NotificationWindow {
-                id: 3,
-                app_id: None,
-            },
-            NotificationWindow {
-                id: 4,
-                app_id: Some("org.example.Other".into()),
-            },
-            NotificationWindow {
-                id: 9,
-                app_id: Some("org.example.App".into()),
-            },
-            NotificationWindow {
-                id: 2,
-                app_id: Some("org.example.App".into()),
-            },
+            window(3, None),
+            window(4, Some("org.example.Other")),
+            window(9, Some("org.example.App")),
+            window(2, Some("org.example.App")),
         ];
         assert_eq!(
             first_window_for(&windows, "org.example.App.desktop"),
-            Some(9)
+            Some(windows[2].id)
         );
         assert_eq!(first_window_for(&windows, "org.example.Missing"), None);
         assert_eq!(first_window_for(&windows, ""), None);

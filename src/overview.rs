@@ -1,11 +1,10 @@
-use crate::{bar, calendar, clipboard, dock, launcher, quick_settings};
+use crate::compositor::{self, Action};
+use crate::{calendar, clipboard, dock, launcher, quick_settings};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 const CAPTURE_CLASS: &str = "overview-capture-window";
@@ -129,11 +128,11 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let action = match key {
-            gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => "close-overview",
-            gdk::Key::Left | gdk::Key::KP_Left => "focus-column-left",
-            gdk::Key::Right | gdk::Key::KP_Right => "focus-column-right",
-            gdk::Key::Up | gdk::Key::KP_Up => "focus-workspace-up",
-            gdk::Key::Down | gdk::Key::KP_Down => "focus-workspace-down",
+            gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => Action::CloseOverview,
+            gdk::Key::Left | gdk::Key::KP_Left => Action::FocusColumnLeft,
+            gdk::Key::Right | gdk::Key::KP_Right => Action::FocusColumnRight,
+            gdk::Key::Up | gdk::Key::KP_Up => Action::PreviousWorkspace,
+            gdk::Key::Down | gdk::Key::KP_Down => Action::NextWorkspace,
             _ => {
                 if let (Some(ch), Some(app)) = (typing_key(key, modifiers), weak_app.upgrade()) {
                     open_launcher(&app, &target, ch.encode_utf8(&mut [0; 4]));
@@ -142,7 +141,7 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
                 return glib::Propagation::Proceed;
             }
         };
-        bar::send_niri_action(action, &[]);
+        compositor::dispatch(action);
         glib::Propagation::Stop
     });
     window.add_controller(keys);
@@ -151,7 +150,7 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     window
 }
 
-pub fn install(app: &gtk::Application, display: &gdk::Display, open: Arc<AtomicBool>) {
+pub fn install(app: &gtk::Application, display: &gdk::Display) {
     let css = gtk::CssProvider::new();
     css.load_from_data("window.overview-capture-window { background: transparent; }");
     gtk::style_context_add_provider_for_display(
@@ -159,15 +158,16 @@ pub fn install(app: &gtk::Application, display: &gdk::Display, open: Arc<AtomicB
         &css,
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
-    let app = app.downgrade();
+    let weak_app = app.downgrade();
     let monitors = display.monitors();
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();
+    let live = compositor::live();
     let mut was_open = false;
-    glib::timeout_add_local(Duration::from_millis(60), move || {
-        let Some(app) = app.upgrade() else {
+    let timer = glib::timeout_add_local(Duration::from_millis(60), move || {
+        let Some(app) = weak_app.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let overview_open = open.load(Ordering::Relaxed);
+        let overview_open = live.overview_open();
         if was_open && !overview_open {
             launcher::close_overview_launcher(&app);
         }
@@ -198,6 +198,12 @@ pub fn install(app: &gtk::Application, display: &gdk::Display, open: Arc<AtomicB
             }
         }
         glib::ControlFlow::Continue
+    });
+    let timer = RefCell::new(Some(timer));
+    app.connect_shutdown(move |_| {
+        if let Some(timer) = timer.take() {
+            timer.remove();
+        }
     });
 }
 

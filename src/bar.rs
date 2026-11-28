@@ -1,3 +1,4 @@
+use crate::compositor::{self, Action, Change, Workspace};
 use crate::{
     calendar, clipboard, launcher, notifications, overview, quick_settings, tray, workspace_dialog,
 };
@@ -9,138 +10,11 @@ use gtk::{
     EventControllerKey, EventControllerScroll, GestureClick, Image, Label, Orientation,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use serde::Deserialize;
-use std::io::{BufRead, BufReader};
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 pub const APP_ID: &str = "io.Astal.Palobar.RustBar";
 const PANEL_HEIGHT: i32 = 34;
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-struct Workspace {
-    id: i64,
-    idx: i64,
-    name: Option<String>,
-    #[serde(default)]
-    is_active: bool,
-    #[serde(default)]
-    is_focused: bool,
-    #[serde(default)]
-    is_urgent: bool,
-}
-
-pub fn send_niri_action(action: &str, args: &[&str]) {
-    let action = action.to_string();
-    let args = args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
-    thread::spawn(move || {
-        if let Err(error) = Command::new("niri")
-            .args(["msg", "action", &action])
-            .args(args)
-            .status()
-        {
-            eprintln!("[rust-bar] could not run niri action {action}: {error}");
-        }
-    });
-}
-
-fn query_workspaces() -> Vec<Workspace> {
-    let Ok(output) = Command::new("niri")
-        .args(["msg", "--json", "workspaces"])
-        .output()
-    else {
-        return Vec::new();
-    };
-    serde_json::from_slice::<Vec<Workspace>>(&output.stdout)
-        .map(sorted)
-        .unwrap_or_default()
-}
-
-fn sorted(mut workspaces: Vec<Workspace>) -> Vec<Workspace> {
-    workspaces.sort_by_key(|workspace| workspace.idx);
-    workspaces
-}
-
-fn publish_workspaces(state: &Arc<Mutex<Vec<Workspace>>>, workspaces: Vec<Workspace>) {
-    if let Ok(mut current) = state.lock() {
-        *current = sorted(workspaces);
-    }
-}
-
-fn start_workspace_event_stream(state: Arc<Mutex<Vec<Workspace>>>, overview_open: Arc<AtomicBool>) {
-    thread::spawn(move || loop {
-        let parent = std::process::id() as libc::pid_t;
-        let mut stream = Command::new("niri");
-        stream
-            .args(["msg", "-j", "event-stream"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        // Keep the event-stream child tied to this panel when a session is stopped.
-        unsafe {
-            stream.pre_exec(move || {
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if libc::getppid() != parent {
-                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
-                }
-                Ok(())
-            });
-        }
-
-        if let Ok(mut child) = stream.spawn() {
-            if let Some(stdout) = child.stdout.take() {
-                let mut workspaces = state.lock().map(|list| list.clone()).unwrap_or_default();
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else {
-                        continue;
-                    };
-
-                    if let Some(open) = event
-                        .get("OverviewOpenedOrClosed")
-                        .and_then(|state| state.get("is_open"))
-                        .and_then(|value| value.as_bool())
-                    {
-                        overview_open.store(open, Ordering::Relaxed);
-                    } else if let Some(changed) = event.get("WorkspacesChanged") {
-                        if let Some(items) = changed.get("workspaces") {
-                            if let Ok(items) =
-                                serde_json::from_value::<Vec<Workspace>>(items.clone())
-                            {
-                                workspaces = sorted(items);
-                                publish_workspaces(&state, workspaces.clone());
-                            }
-                        }
-                    } else if let Some(activated) = event.get("WorkspaceActivated") {
-                        let id = activated.get("id").and_then(|value| value.as_i64());
-                        let focused = activated
-                            .get("focused")
-                            .and_then(|value| value.as_bool())
-                            .unwrap_or(false);
-                        if let Some(id) = id {
-                            for workspace in &mut workspaces {
-                                if workspace.id == id {
-                                    workspace.is_active = true;
-                                }
-                                if focused {
-                                    workspace.is_focused = workspace.id == id;
-                                }
-                            }
-                            publish_workspaces(&state, workspaces.clone());
-                        }
-                    }
-                }
-            }
-            overview_open.store(false, Ordering::Relaxed);
-            let _ = child.wait();
-        }
-        thread::sleep(Duration::from_secs(1));
-    });
-}
 
 fn workspace_button(workspace: &Workspace) -> Button {
     let button = Button::new();
@@ -162,19 +36,18 @@ fn workspace_button(workspace: &Workspace) -> Button {
     dot.add_css_class("workspace-dot");
     button.set_child(Some(&dot));
 
-    let index = workspace.idx.to_string();
-    button.connect_clicked(move |_| send_niri_action("focus-workspace", &[&index]));
+    let id = workspace.id;
+    button.connect_clicked(move |_| compositor::dispatch(Action::FocusWorkspace(id)));
     button
 }
 
-fn refresh_workspace_widgets(box_: &GtkBox, state: &Arc<Mutex<Vec<Workspace>>>) {
-    let workspaces = state.lock().map(|list| list.clone()).unwrap_or_default();
+fn refresh_workspace_widgets(box_: &GtkBox, workspaces: &[Workspace]) {
     let mut child = box_.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
         box_.remove(&widget);
     }
-    for workspace in &workspaces {
+    for workspace in workspaces {
         box_.append(&workspace_button(workspace));
     }
 }
@@ -277,7 +150,6 @@ fn build_bar(
     app: &Application,
     monitor: &gdk::Monitor,
     index: u32,
-    workspaces: Arc<Mutex<Vec<Workspace>>>,
     notifications: Option<&notifications::Service>,
     tray: Option<&tray::Tray>,
 ) {
@@ -303,7 +175,19 @@ fn build_bar(
     let workspace_box = GtkBox::new(Orientation::Horizontal, 2);
     workspace_box.add_css_class("workspaces");
     left.append(&workspace_box);
-    refresh_workspace_widgets(&workspace_box, &workspaces);
+    compositor::observe(&window, {
+        let workspace_box = workspace_box.downgrade();
+        move |state, change| {
+            if matches!(
+                change,
+                Change::Initial | Change::Workspaces | Change::Disconnected
+            ) {
+                if let Some(workspace_box) = workspace_box.upgrade() {
+                    refresh_workspace_widgets(&workspace_box, &state.workspaces);
+                }
+            }
+        }
+    });
 
     let right_click = GestureClick::new();
     right_click.set_button(gdk::BUTTON_SECONDARY);
@@ -327,14 +211,11 @@ fn build_bar(
         if dy == 0.0 {
             return gtk::glib::Propagation::Proceed;
         }
-        send_niri_action(
-            if dy < 0.0 {
-                "focus-workspace-up"
-            } else {
-                "focus-workspace-down"
-            },
-            &[],
-        );
+        compositor::dispatch(if dy < 0.0 {
+            Action::PreviousWorkspace
+        } else {
+            Action::NextWorkspace
+        });
         gtk::glib::Propagation::Stop
     });
     workspace_box.add_controller(scroll);
@@ -409,23 +290,6 @@ fn build_bar(
     center.set_end_widget(Some(&right));
     window.set_child(Some(&center));
 
-    let state_copy = workspaces.clone();
-    let workspace_box_copy = workspace_box.clone();
-    let mut rendered_workspaces = workspaces
-        .lock()
-        .map(|list| list.clone())
-        .unwrap_or_default();
-    gtk::glib::timeout_add_local(Duration::from_millis(120), move || {
-        let current = state_copy.lock().map(|list| list.clone()).ok();
-        if let Some(current) = current {
-            if current != rendered_workspaces {
-                rendered_workspaces = current;
-                refresh_workspace_widgets(&workspace_box_copy, &state_copy);
-            }
-        }
-        gtk::glib::ControlFlow::Continue
-    });
-
     let date_copy = date.clone();
     gtk::glib::timeout_add_local(Duration::from_secs(10), move || {
         date_copy.set_text(&format_date());
@@ -462,11 +326,6 @@ pub fn run_session() -> gtk::glib::ExitCode {
 }
 
 fn run_panel(session: bool) -> gtk::glib::ExitCode {
-    let initial_workspaces = query_workspaces();
-    let workspaces = Arc::new(Mutex::new(initial_workspaces));
-    let overview_open = Arc::new(AtomicBool::new(false));
-    start_workspace_event_stream(workspaces.clone(), overview_open.clone());
-
     let app = Application::builder().application_id(APP_ID).build();
     quick_settings::register_panel_action(&app);
     calendar::register_panel_action(&app);
@@ -503,7 +362,6 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             let _ = tray.set(service);
         }
     });
-    let state = workspaces.clone();
     app.connect_activate(move |app| {
         if app
             .windows()
@@ -523,7 +381,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         clipboard::start_watcher(app);
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
-        overview::install(app, &display, overview_open.clone());
+        overview::install(app, &display);
         let provider = style_provider();
         gtk::style_context_add_provider_for_display(
             &display,
@@ -547,14 +405,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() else {
                 continue;
             };
-            build_bar(
-                app,
-                &monitor,
-                index,
-                state.clone(),
-                notifications.as_deref(),
-                tray,
-            );
+            build_bar(app, &monitor, index, notifications.as_deref(), tray);
         }
     });
     if session {
