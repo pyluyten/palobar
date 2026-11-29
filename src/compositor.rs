@@ -116,6 +116,7 @@ pub(crate) enum Action {
     ShowShortcutOverlay,
     OpenScreenshot,
     LogOut,
+    SetOutputPower(bool),
 }
 
 #[derive(Debug)]

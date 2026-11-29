@@ -38,6 +38,7 @@ Commands
   prefs                  Open Palobar Settings
   lock                   Lock the Wayland session
   request-lock           Request locking and return immediately
+  output-power off|on    Turn the session displays off or on
   close-popup            Close the active panel popup
   get-active-popup       Print the active panel popup
   get-unread-count       Print the unread notification count
@@ -76,6 +77,23 @@ fn main() -> ExitCode {
     }
     if mode == Some(workspace_dialog::ACTION) {
         return workspace_dialog::run(&args);
+    }
+    if mode == Some("output-power") {
+        let enabled = match args.as_slice() {
+            [value] if value == "on" => true,
+            [value] if value == "off" => false,
+            _ => {
+                eprintln!("Usage: palobar output-power off|on");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match compositor::execute(compositor::Action::SetOutputPower(enabled)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("[palobar] Could not set display power: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if !args.is_empty() {
         eprintln!("{HELP}");

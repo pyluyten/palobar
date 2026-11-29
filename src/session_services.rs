@@ -84,10 +84,9 @@ fn seconds(value: &Value, default: f64, multiplier: f64) -> Option<u64> {
 
 fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
     let mut command = Vec::new();
-    let lock_command = format!(
-        "{} request-lock",
-        glib::shell_quote(executable).to_string_lossy()
-    );
+    let quoted_executable = glib::shell_quote(executable);
+    let executable = quoted_executable.to_string_lossy();
+    let lock_command = format!("{executable} request-lock");
     let lock_delay = lock["autoLockDelaySeconds"]
         .as_f64()
         .filter(|delay| *delay >= 0.0 && *delay < u64::MAX as f64)
@@ -98,7 +97,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
         .then(|| seconds(&power["screenBlankMinutes"], 10.0, 60.0))
         .flatten();
     if let Some(blank_time) = blank_time {
-        let mut blank = "niri msg action power-off-monitors".to_owned();
+        let mut blank = format!("{executable} output-power off");
         if lock_delay == Some(0) {
             blank.push_str(" && ");
             blank.push_str(&lock_command);
@@ -108,7 +107,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
             blank_time.to_string().into(),
             blank.into(),
             "resume".into(),
-            "niri msg action power-on-monitors".into(),
+            format!("{executable} output-power on").into(),
         ]);
         if let Some(at) = lock_delay
             .filter(|delay| *delay > 0)
@@ -337,8 +336,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            execute(0)[4],
-            "niri msg action power-off-monitors && '/path with spaces/palobar' request-lock"
+            &execute(0)[4..7],
+            [
+                "'/path with spaces/palobar' output-power off && '/path with spaces/palobar' request-lock",
+                "resume",
+                "'/path with spaces/palobar' output-power on",
+            ]
         );
         let disabled = serde_json::json!({"screenBlankEnabled": false});
         assert!(idle(&disabled, &Value::Null, OsStr::new("palobar")).is_empty());
