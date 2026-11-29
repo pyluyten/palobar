@@ -30,7 +30,7 @@ fn spawn_command(command_text: String, in_terminal: bool) {
     }
 }
 
-fn find_terminal() -> Option<(String, Option<&'static str>)> {
+pub(crate) fn find_terminal() -> Option<(String, Option<&'static str>)> {
     if executable_in_path("xdg-terminal-exec") {
         return Some(("xdg-terminal-exec".into(), None));
     }

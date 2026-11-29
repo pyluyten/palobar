@@ -129,15 +129,71 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+fn editor_debug(message: std::fmt::Arguments<'_>) {
+    if std::env::var_os("PALOBAR_DEBUG_EDITOR").is_some() {
+        eprintln!("[palobar editor] {message}");
+    }
+}
+
 fn launch_text_editor(
     file: &gio::File,
     context: Option<&gio::AppLaunchContext>,
 ) -> Result<(), String> {
-    let editor = gio::AppInfo::default_for_type("text/plain", false)
-        .ok_or_else(|| "No default text editor is configured.".to_owned())?;
-    editor
-        .launch(std::slice::from_ref(file), context)
-        .map_err(|error| error.to_string())
+    let desktop_error = match gio::AppInfo::default_for_type("text/plain", false) {
+        Some(editor) => {
+            editor_debug(format_args!(
+                "GIO selected {}, desktop ID {:?}, executable {:?}",
+                editor.display_name(),
+                editor.id(),
+                editor.executable(),
+            ));
+            match editor.launch(std::slice::from_ref(file), context) {
+                Ok(()) => {
+                    editor_debug(format_args!("GIO accepted the launch request"));
+                    return Ok(());
+                }
+                Err(error) => format!("Could not launch {}. {error}", editor.display_name()),
+            }
+        }
+        None => "No default application is configured for plain text.".to_owned(),
+    };
+
+    editor_debug(format_args!("{desktop_error}"));
+    let (variable, command) = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .find_map(|variable| {
+            std::env::var_os(variable)
+                .filter(|command| !command.is_empty())
+                .map(|command| (variable, command))
+        })
+        .ok_or(desktop_error)?;
+    let editor = glib::shell_parse_argv(&command)
+        .map_err(|error| format!("Could not parse the configured editor command. {error}"))?;
+    let path = file
+        .path()
+        .ok_or("The configured editor requires a local file.")?;
+    let (terminal, flag) = crate::run_command::find_terminal()
+        .ok_or("No terminal emulator was found for the editor configured in VISUAL or EDITOR.")?;
+    let mut argv = vec![OsStr::new(&terminal)];
+    argv.extend(flag.map(OsStr::new));
+    argv.extend(editor.iter().map(OsString::as_os_str));
+    argv.push(path.as_os_str());
+    editor_debug(format_args!(
+        "Launching {variable} editor {:?} via terminal {terminal}",
+        editor.first(),
+    ));
+    let child = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE)
+        .map_err(|error| format!("Could not launch the configured editor. {error}"))?;
+    editor_debug(format_args!(
+        "Terminal started, PID {:?}",
+        child.identifier()
+    ));
+    if std::env::var_os("PALOBAR_DEBUG_EDITOR").is_some() {
+        child.wait_check_async(gio::Cancellable::NONE, |result| {
+            editor_debug(format_args!("Terminal exit: {result:?}"));
+        });
+    }
+    Ok(())
 }
 
 fn research_page(window: &gtk::ApplicationWindow) -> gtk::Box {

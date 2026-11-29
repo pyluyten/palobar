@@ -1,4 +1,4 @@
-use super::{label, launch_text_editor};
+use super::{editor_debug, label, launch_text_editor};
 use crate::compositor;
 use crate::config::{read_config, update_config};
 use crate::dock::ALWAYS_VISIBLE_KEY;
@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 fn open_editor(window: &gtk::ApplicationWindow, file: &gio::File) {
+    editor_debug(format_args!("Opening {}", file.parse_name()));
     let context = WidgetExt::display(window).app_launch_context();
     if let Err(error) = launch_text_editor(file, Some(context.upcast_ref())) {
+        editor_debug(format_args!("Launch failed: {error}"));
         let dialog = gtk::MessageDialog::builder()
             .transient_for(window)
             .modal(true)
@@ -161,7 +163,14 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
         let window = window.downgrade();
         let config = config.clone();
         move |_| {
-            if let (Some(window), Some(file)) = (window.upgrade(), config.borrow().as_ref()) {
+            let window = window.upgrade();
+            let config = config.borrow();
+            editor_debug(format_args!(
+                "Edit clicked, window available: {}, file available: {}",
+                window.is_some(),
+                config.is_some(),
+            ));
+            if let (Some(window), Some(file)) = (window, config.as_ref()) {
                 open_editor(&window, file);
             }
         }
@@ -208,10 +217,23 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
                     status.set_text("Compositor configuration validation failed.");
                     status.set_visible(document.valid == Some(false));
                     preview.set_tooltip_text(document.path.as_deref().and_then(Path::to_str));
-                    edit.set_sensitive(document.path.is_some());
+                    editor_debug(format_args!(
+                        "Loaded configuration path: {:?}",
+                        document.path
+                    ));
+                    let editable = document.path.is_some();
                     config.replace(document.path.map(gio::File::for_path));
+                    edit.set_sensitive(editable);
+                    if !editable && document.valid != Some(false) {
+                        status
+                            .set_text("The compositor did not provide a configuration file path.");
+                        status.set_visible(true);
+                    }
                 }
-                Err(error) => status.set_text(&error.to_string()),
+                Err(error) => {
+                    editor_debug(format_args!("Could not load configuration: {error}"));
+                    status.set_text(&error.to_string());
+                }
             }
         });
     });
