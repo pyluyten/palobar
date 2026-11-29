@@ -1,4 +1,5 @@
 mod niri;
+mod sway;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -49,6 +50,7 @@ pub(crate) struct Workspace {
     pub is_active: bool,
     pub is_focused: bool,
     pub is_urgent: bool,
+    pub can_clear_name: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +175,7 @@ pub(crate) fn detected_kind() -> Option<Kind> {
 #[derive(Debug)]
 pub(crate) enum Error {
     Unavailable,
-    Unsupported(Kind),
+    Unsupported(Kind, &'static str),
     Request(String),
 }
 
@@ -183,11 +185,13 @@ impl fmt::Display for Error {
             Self::Unavailable => {
                 formatter.write_str("No supported compositor connection is available.")
             }
-            Self::Unsupported(kind) => write!(
-                formatter,
-                "{} is detected. Its backend is not available yet.",
-                kind.name()
-            ),
+            Self::Unsupported(kind, feature) => {
+                write!(
+                    formatter,
+                    "The {} backend does not support {feature} yet.",
+                    kind.name()
+                )
+            }
             Self::Request(message) => message.fmt(formatter),
         }
     }
@@ -214,7 +218,7 @@ pub(crate) trait Compositor: Send + Sync {
 pub(crate) fn active() -> Result<Box<dyn Compositor>> {
     match detect() {
         Some((Kind::Niri, socket)) => Ok(Box::new(niri::Niri::new(socket))),
-        Some((kind @ Kind::Sway, _)) => Err(Error::Unsupported(kind)),
+        Some((Kind::Sway, socket)) => Ok(Box::new(sway::Sway::new(socket))),
         None => Err(Error::Unavailable),
     }
 }

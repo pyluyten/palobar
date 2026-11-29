@@ -13,7 +13,13 @@ const CLASS: &str = "workspace-dialog-window";
 
 fn snapshot() -> compositor::Result<(Vec<Workspace>, Vec<Window>)> {
     let backend = compositor::active()?;
-    Ok((backend.workspaces()?, backend.windows()?))
+    let workspaces = backend.workspaces()?;
+    let windows = match backend.windows() {
+        Ok(windows) => windows,
+        Err(compositor::Error::Unsupported(_, _)) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    Ok((workspaces, windows))
 }
 
 type Tile = (glib::WeakRef<gtk::Button>, glib::WeakRef<gtk::Box>);
@@ -187,6 +193,7 @@ impl Dialog {
         revert.set_tooltip_text(Some("Revert"));
         revert.update_property(&[gtk::accessible::Property::Label("Revert workspace name")]);
         revert.set_sensitive(workspace.name.is_some());
+        revert.set_visible(workspace.can_clear_name);
         let cancel = button("Cancel");
         cancel.set_visible(false);
         let stop_editing = {

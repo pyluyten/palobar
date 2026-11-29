@@ -381,7 +381,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         clipboard::start_watcher(app);
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
-        overview::install(app, &display);
+        if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
+            overview::install(app, &display);
+        }
         let provider = style_provider();
         gtk::style_context_add_provider_for_display(
             &display,

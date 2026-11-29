@@ -79,6 +79,7 @@ impl From<NiriWorkspace> for Workspace {
             is_active: workspace.is_active,
             is_focused: workspace.is_focused,
             is_urgent: workspace.is_urgent,
+            can_clear_name: true,
         }
     }
 }
@@ -350,6 +351,7 @@ impl Compositor for Niri {
             client.set_enable_proxy(false);
             let stream = client
                 .connect_future(&gio::UnixSocketAddress::new(&socket))
+                .await
                 .map_err(|error| Error::Request(error.to_string()))?;
             let output = stream.output_stream();
             let (_, _, error) = output

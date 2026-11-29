@@ -1,0 +1,323 @@
+use super::{
+    Action, Compositor, Configuration, Error, Event, EventFuture, EventHandler, KeyboardLayouts,
+    Kind, Output, OutputSetting, Result, Window, Workspace, WorkspaceId,
+};
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use serde::{de::DeserializeOwned, Deserialize};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const MAGIC: &[u8; 6] = b"i3-ipc";
+const HEADER_LEN: usize = 14;
+const MAX_PAYLOAD: usize = 1024 * 1024;
+const RUN_COMMAND: u32 = 0;
+const GET_WORKSPACES: u32 = 1;
+const SUBSCRIBE: u32 = 2;
+const WORKSPACE_EVENT: u32 = 1 << 31;
+
+#[derive(Clone)]
+pub(super) struct Sway {
+    socket: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct SwayWorkspace {
+    id: u64,
+    num: i64,
+    name: String,
+    output: String,
+    visible: bool,
+    focused: bool,
+    urgent: bool,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    success: bool,
+    error: Option<String>,
+}
+
+impl Reply {
+    fn check(self) -> Result<()> {
+        if self.success {
+            Ok(())
+        } else {
+            Err(Error::Request(
+                self.error
+                    .unwrap_or_else(|| "Sway rejected the request.".into()),
+            ))
+        }
+    }
+}
+
+fn unsupported(feature: &'static str) -> Error {
+    Error::Unsupported(Kind::Sway, feature)
+}
+
+fn ipc_error(error: impl std::fmt::Display) -> Error {
+    Error::Request(format!("Sway IPC: {error}"))
+}
+
+fn frame(kind: u32, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(HEADER_LEN + payload.len());
+    bytes.extend(MAGIC);
+    bytes.extend((payload.len() as u32).to_ne_bytes());
+    bytes.extend(kind.to_ne_bytes());
+    bytes.extend(payload);
+    bytes
+}
+
+fn header(bytes: &[u8]) -> Result<(u32, usize)> {
+    if bytes.len() != HEADER_LEN || &bytes[..6] != MAGIC {
+        return Err(ipc_error("Invalid message header"));
+    }
+    let length = u32::from_ne_bytes(bytes[6..10].try_into().unwrap()) as usize;
+    if length > MAX_PAYLOAD {
+        return Err(ipc_error("Message exceeds the size limit"));
+    }
+    Ok((
+        u32::from_ne_bytes(bytes[10..14].try_into().unwrap()),
+        length,
+    ))
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(ipc_error)
+}
+
+fn name_argument(name: &str) -> Result<String> {
+    // Keep user-provided names within one literal Sway command argument.
+    if name.is_empty()
+        || name.chars().any(char::is_control)
+        || name.contains(['"', '\'', '\\', '$', ';', ','])
+    {
+        return Err(Error::Request(
+            "This workspace name contains characters Palobar cannot send safely to Sway.".into(),
+        ));
+    }
+    Ok(format!("\"{name}\""))
+}
+
+async fn read_bytes(input: &gio::InputStream, length: usize) -> Result<Vec<u8>> {
+    let (bytes, read, error) = input
+        .read_all_future(vec![0; length], glib::Priority::DEFAULT)
+        .await
+        .map_err(|(_, error)| ipc_error(error))?;
+    if let Some(error) = error {
+        return Err(ipc_error(error));
+    }
+    if read != length {
+        return Err(ipc_error("Socket closed during a reply"));
+    }
+    Ok(bytes)
+}
+
+async fn read_frame(input: &gio::InputStream) -> Result<(u32, Vec<u8>)> {
+    let (kind, length) = header(&read_bytes(input, HEADER_LEN).await?)?;
+    Ok((kind, read_bytes(input, length).await?))
+}
+
+impl Sway {
+    pub(super) fn new(socket: PathBuf) -> Self {
+        Self { socket }
+    }
+
+    fn request<T: DeserializeOwned>(&self, kind: u32, payload: &[u8]) -> Result<T> {
+        let mut stream = UnixStream::connect(&self.socket).map_err(ipc_error)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(ipc_error)?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .map_err(ipc_error)?;
+        stream.write_all(&frame(kind, payload)).map_err(ipc_error)?;
+        let mut bytes = [0; HEADER_LEN];
+        stream.read_exact(&mut bytes).map_err(ipc_error)?;
+        let (reply_kind, length) = header(&bytes)?;
+        if reply_kind != kind {
+            return Err(ipc_error("Unexpected reply type"));
+        }
+        let mut payload = vec![0; length];
+        stream.read_exact(&mut payload).map_err(ipc_error)?;
+        decode(&payload)
+    }
+
+    fn workspace_name(&self, id: WorkspaceId) -> Result<String> {
+        let workspaces: Vec<SwayWorkspace> = self.request(GET_WORKSPACES, b"")?;
+        workspaces
+            .into_iter()
+            .find(|workspace| workspace.id == id.0)
+            .map(|workspace| workspace.name)
+            .ok_or_else(|| Error::Request("This Sway workspace no longer exists.".into()))
+    }
+
+    fn command(&self, command: &str) -> Result<()> {
+        let replies: Vec<Reply> = self.request(RUN_COMMAND, command.as_bytes())?;
+        if replies.is_empty() {
+            return Err(ipc_error("Missing command result"));
+        }
+        replies.into_iter().try_for_each(Reply::check)
+    }
+
+    async fn publish_workspaces(&self, handler: &EventHandler) -> Result<()> {
+        let backend = self.clone();
+        let workspaces = gio::spawn_blocking(move || backend.workspaces())
+            .await
+            .map_err(|_| ipc_error("Workspace worker failed"))??;
+        handler(Event::Workspaces(workspaces));
+        Ok(())
+    }
+}
+
+impl Compositor for Sway {
+    fn workspaces(&self) -> Result<Vec<Workspace>> {
+        let workspaces: Vec<SwayWorkspace> = self.request(GET_WORKSPACES, b"")?;
+        Ok(workspaces
+            .into_iter()
+            .map(|workspace| Workspace {
+                id: WorkspaceId(workspace.id),
+                idx: u64::try_from(workspace.num).unwrap_or(u64::MAX),
+                name: Some(workspace.name),
+                output: Some(workspace.output),
+                is_active: workspace.visible,
+                is_focused: workspace.focused,
+                is_urgent: workspace.urgent,
+                can_clear_name: false,
+            })
+            .collect())
+    }
+
+    fn windows(&self) -> Result<Vec<Window>> {
+        Err(unsupported("listing windows"))
+    }
+
+    fn outputs(&self) -> Result<BTreeMap<String, Output>> {
+        Err(unsupported("listing outputs"))
+    }
+
+    fn set_output(&self, _: &OsStr, _: OutputSetting, _: &OsStr) -> Result<()> {
+        Err(unsupported("changing output settings"))
+    }
+
+    fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
+        Err(unsupported("listing keyboard layouts"))
+    }
+
+    fn configuration(&self) -> Result<Configuration> {
+        Err(unsupported("reading the configuration"))
+    }
+
+    fn version(&self) -> Result<String> {
+        Err(unsupported("reading the version"))
+    }
+
+    fn execute(&self, action: Action) -> Result<()> {
+        match action {
+            Action::FocusWorkspace(id) => {
+                let name = self.workspace_name(id)?;
+                if special_name(&name) {
+                    return Err(Error::Request(
+                        "Sway treats this workspace name as a navigation command.".into(),
+                    ));
+                }
+                self.command(&format!(
+                    "workspace --no-auto-back-and-forth {}",
+                    name_argument(&name)?
+                ))
+            }
+            Action::PreviousWorkspace => self.command("workspace prev"),
+            Action::NextWorkspace => self.command("workspace next"),
+            Action::SetWorkspaceName(id, Some(name)) => {
+                let old = self.workspace_name(id)?;
+                if ["to", "number"]
+                    .iter()
+                    .any(|word| old.eq_ignore_ascii_case(word))
+                {
+                    return Err(Error::Request(
+                        "Sway treats the existing workspace name as a rename keyword.".into(),
+                    ));
+                }
+                let old = name_argument(&old)?;
+                let new = name_argument(&name)?;
+                self.command(&format!("rename workspace {old} to {new}"))
+            }
+            _ => Err(unsupported("this action")),
+        }
+    }
+
+    fn events(&self, handler: EventHandler) -> EventFuture {
+        let backend = self.clone();
+        Box::pin(async move {
+            let client = gio::SocketClient::new();
+            client.set_enable_proxy(false);
+            let stream = client
+                .connect_future(&gio::UnixSocketAddress::new(&backend.socket))
+                .await
+                .map_err(ipc_error)?;
+            let output = stream.output_stream();
+            let (_, _, error) = output
+                .write_all_future(
+                    frame(SUBSCRIBE, br#"["workspace"]"#),
+                    glib::Priority::DEFAULT,
+                )
+                .await
+                .map_err(|(_, error)| ipc_error(error))?;
+            if let Some(error) = error {
+                return Err(ipc_error(error));
+            }
+            let input = stream.input_stream();
+            let (kind, response) = read_frame(&input).await?;
+            if kind != SUBSCRIBE {
+                return Err(ipc_error("Unexpected subscription reply"));
+            }
+            decode::<Reply>(&response)?.check()?;
+            backend.publish_workspaces(&handler).await?;
+            loop {
+                let (kind, _) = read_frame(&input).await?;
+                if kind == WORKSPACE_EVENT {
+                    backend.publish_workspaces(&handler).await?;
+                }
+            }
+        })
+    }
+}
+
+fn special_name(name: &str) -> bool {
+    [
+        "next",
+        "prev",
+        "next_on_output",
+        "prev_on_output",
+        "back_and_forth",
+        "current",
+        "number",
+    ]
+    .iter()
+    .any(|word| name.eq_ignore_ascii_case(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_names_are_single_literal_arguments() {
+        assert_eq!(name_argument("2: Writing").unwrap(), "\"2: Writing\"");
+        for name in [
+            "",
+            "one; two",
+            "one, two",
+            "one\"two",
+            "one\\two",
+            "$workspace",
+            "one\ntwo",
+        ] {
+            assert!(name_argument(name).is_err(), "{name:?}");
+        }
+    }
+}
