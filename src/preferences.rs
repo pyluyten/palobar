@@ -21,26 +21,18 @@ mod sound;
 #[path = "preferences/system.rs"]
 mod system;
 
+use crate::compositor::{self, Output, OutputMode as Mode, OutputSetting as Setting};
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 const CONFIRM_SECONDS: i64 = 15;
 pub const PREVIEW_COMMAND: &str = "output-preview";
-
-#[derive(Deserialize)]
-struct Mode {
-    width: u32,
-    height: u32,
-    refresh_rate: u32,
-}
 
 impl Mode {
     fn argument(&self) -> String {
@@ -62,34 +54,10 @@ impl Mode {
     }
 }
 
-#[derive(Deserialize)]
-struct Logical {
-    width: u32,
-    height: u32,
-    scale: f64,
-}
-
-#[derive(Deserialize)]
-struct Output {
-    name: String,
-    model: Option<String>,
-    modes: Vec<Mode>,
-    current_mode: Option<usize>,
-    #[serde(default)]
-    is_custom_mode: bool,
-    logical: Option<Logical>,
-}
-
 impl Output {
     fn mode(&self) -> Option<&Mode> {
         self.modes.get(self.current_mode?)
     }
-}
-
-#[derive(Clone, Copy)]
-enum Setting {
-    Mode,
-    Scale,
 }
 
 impl Setting {
@@ -102,8 +70,9 @@ impl Setting {
 }
 
 async fn outputs() -> Result<BTreeMap<String, Output>, String> {
-    let result = crate::quick_settings::command(&["niri", "msg", "-j", "outputs"]).await?;
-    serde_json::from_str(&result).map_err(|error| error.to_string())
+    compositor::query(|backend| backend.outputs())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn percent(scale: f64) -> String {
@@ -160,15 +129,71 @@ fn label(text: &str, class: &str) -> gtk::Label {
     label
 }
 
+fn editor_debug(message: std::fmt::Arguments<'_>) {
+    if std::env::var_os("PALOBAR_DEBUG_EDITOR").is_some() {
+        eprintln!("[palobar editor] {message}");
+    }
+}
+
 fn launch_text_editor(
     file: &gio::File,
     context: Option<&gio::AppLaunchContext>,
 ) -> Result<(), String> {
-    let editor = gio::AppInfo::default_for_type("text/plain", false)
-        .ok_or_else(|| "No default text editor is configured.".to_owned())?;
-    editor
-        .launch(std::slice::from_ref(file), context)
-        .map_err(|error| error.to_string())
+    let desktop_error = match gio::AppInfo::default_for_type("text/plain", false) {
+        Some(editor) => {
+            editor_debug(format_args!(
+                "GIO selected {}, desktop ID {:?}, executable {:?}",
+                editor.display_name(),
+                editor.id(),
+                editor.executable(),
+            ));
+            match editor.launch(std::slice::from_ref(file), context) {
+                Ok(()) => {
+                    editor_debug(format_args!("GIO accepted the launch request"));
+                    return Ok(());
+                }
+                Err(error) => format!("Could not launch {}. {error}", editor.display_name()),
+            }
+        }
+        None => "No default application is configured for plain text.".to_owned(),
+    };
+
+    editor_debug(format_args!("{desktop_error}"));
+    let (variable, command) = ["VISUAL", "EDITOR"]
+        .into_iter()
+        .find_map(|variable| {
+            std::env::var_os(variable)
+                .filter(|command| !command.is_empty())
+                .map(|command| (variable, command))
+        })
+        .ok_or(desktop_error)?;
+    let editor = glib::shell_parse_argv(&command)
+        .map_err(|error| format!("Could not parse the configured editor command. {error}"))?;
+    let path = file
+        .path()
+        .ok_or("The configured editor requires a local file.")?;
+    let (terminal, flag) = crate::run_command::find_terminal()
+        .ok_or("No terminal emulator was found for the editor configured in VISUAL or EDITOR.")?;
+    let mut argv = vec![OsStr::new(&terminal)];
+    argv.extend(flag.map(OsStr::new));
+    argv.extend(editor.iter().map(OsString::as_os_str));
+    argv.push(path.as_os_str());
+    editor_debug(format_args!(
+        "Launching {variable} editor {:?} via terminal {terminal}",
+        editor.first(),
+    ));
+    let child = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE)
+        .map_err(|error| format!("Could not launch the configured editor. {error}"))?;
+    editor_debug(format_args!(
+        "Terminal started, PID {:?}",
+        child.identifier()
+    ));
+    if std::env::var_os("PALOBAR_DEBUG_EDITOR").is_some() {
+        child.wait_check_async(gio::Cancellable::NONE, |result| {
+            editor_debug(format_args!("Terminal exit: {result:?}"));
+        });
+    }
+    Ok(())
 }
 
 fn research_page(window: &gtk::ApplicationWindow) -> gtk::Box {
@@ -420,7 +445,7 @@ impl Page {
             Err(error) => {
                 eprintln!("[outputs] {error}");
                 self.cards
-                    .append(&label("Could not list Niri displays", "prefs-muted"));
+                    .append(&label("Could not list displays", "prefs-muted"));
             }
         }
     }
@@ -704,8 +729,8 @@ async fn preview(
     waited.map_err(|error| error.to_string())?;
     match process.has_exited().then(|| process.exit_status()) {
         Some(0 | 2) => Ok(()),
-        Some(4) => Err("Niri could not restore the previous display setting.".into()),
-        _ => Err("Niri rejected the requested display setting.".into()),
+        Some(4) => Err("The compositor could not restore the previous display setting.".into()),
+        _ => Err("The compositor rejected the requested display setting.".into()),
     }
 }
 
@@ -722,23 +747,16 @@ pub fn run_preview(args: &[OsString]) -> glib::ExitCode {
     let [output, setting, value, previous] = args else {
         return glib::ExitCode::FAILURE;
     };
-    if !matches!(setting.to_str(), Some("mode" | "scale")) {
-        return glib::ExitCode::FAILURE;
-    }
+    let setting = match setting.to_str() {
+        Some("mode") => Setting::Mode,
+        Some("scale") => Setting::Scale,
+        _ => return glib::ExitCode::FAILURE,
+    };
     unsafe { libc::setpgid(0, 0) };
-    // Reserve stdout for the readiness protocol.
     let change = |value: &OsStr| {
-        Command::new("niri")
-            .args([
-                OsStr::new("msg"),
-                OsStr::new("output"),
-                output,
-                setting,
-                value,
-            ])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        compositor::active()
+            .and_then(|backend| backend.set_output(output, setting, value))
+            .is_ok()
     };
     if !change(value) {
         return if change(previous) {

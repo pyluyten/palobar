@@ -2,6 +2,7 @@ mod background;
 mod bar;
 mod calendar;
 mod clipboard;
+mod compositor;
 mod config;
 mod dock;
 mod history;
@@ -37,10 +38,14 @@ Commands
   prefs                  Open Palobar Settings
   lock                   Lock the Wayland session
   request-lock           Request locking and return immediately
+  output-power off|on    Turn the session displays off or on
   close-popup            Close the active panel popup
   get-active-popup       Print the active panel popup
   get-unread-count       Print the unread notification count
   get-bar-state          Print panel state as JSON
+  get-compositor         Print the detected compositor
+  window-prev            Focus the previous window across workspaces
+  window-next            Focus the next window across workspaces
   quit                   Stop the Rust session or panel
   version                Print the Palobar version";
 
@@ -76,6 +81,23 @@ fn main() -> ExitCode {
     if mode == Some(workspace_dialog::ACTION) {
         return workspace_dialog::run(&args);
     }
+    if mode == Some("output-power") {
+        let enabled = match args.as_slice() {
+            [value] if value == "on" => true,
+            [value] if value == "off" => false,
+            _ => {
+                eprintln!("Usage: palobar output-power off|on");
+                return ExitCode::FAILURE;
+            }
+        };
+        return match compositor::execute(compositor::Action::SetOutputPower(enabled)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("[palobar] Could not set display power: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !args.is_empty() {
         eprintln!("{HELP}");
         return ExitCode::FAILURE;
@@ -85,6 +107,15 @@ fn main() -> ExitCode {
         .as_deref()
         .map(|arg| arg.to_str().unwrap_or_default())
     {
+        Some("window-prev" | "window-next") => {
+            match compositor::cycle_windows(mode == Some("window-next")) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("[palobar] Could not cycle windows: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("run-command") => run_command::run(),
         Some("run-panel") => bar::run(),
         Some("run-session") => bar::run_session(),
@@ -115,6 +146,16 @@ fn main() -> ExitCode {
         Some("prefs") => preferences::run(),
         Some("lock") => lockscreen::run(),
         Some("request-lock") => lockscreen::request_lock(),
+        Some("get-compositor") => match compositor::detected_kind() {
+            Some(kind) => {
+                println!("{}", kind.name().to_ascii_lowercase());
+                ExitCode::SUCCESS
+            }
+            None => {
+                println!("unknown");
+                ExitCode::FAILURE
+            }
+        },
         Some("version") => {
             println!("{}", include_str!("../VERSION").trim());
             ExitCode::SUCCESS

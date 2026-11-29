@@ -1,19 +1,17 @@
 use super::label;
+use crate::compositor::{self, Kind};
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib};
+use gtk::{gdk, gdk_pixbuf, glib};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet, VecDeque};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 
 const FRAGMENT: &str = "palobar-cursor.kdl";
 const HEADER: &str = "// Cursor settings managed by Palobar";
 const INCLUDE: &str = "include \"palobar-cursor.kdl\"";
-type Error = Box<dyn std::error::Error>;
 
 fn config_path() -> PathBuf {
     if let Some(path) = std::env::var_os("NIRI_CONFIG").filter(|path| !path.is_empty()) {
@@ -45,119 +43,6 @@ fn managed_settings(text: &str) -> Option<(String, u32)> {
         .parse()
         .ok()?;
     (lines.next()? == "}" && lines.next().is_none()).then_some((theme, size))
-}
-
-fn writable_file(path: &Path) -> Result<(), Error> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.permissions().readonly() {
-        return Err("Niri configuration is read-only or linked. Update its source using the KDL block below.".into());
-    }
-    Ok(())
-}
-
-struct ValidationFile(PathBuf);
-
-impl ValidationFile {
-    fn new(directory: &Path, contents: &str) -> Result<Self, Error> {
-        let name = format!(".palobar-{}.kdl", glib::uuid_string_random());
-        let path = directory.join(name);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let temporary = Self(path);
-        file.write_all(contents.as_bytes())?;
-        Ok(temporary)
-    }
-}
-
-impl Drop for ValidationFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn validate(path: &Path) -> Result<(), Error> {
-    let output = Command::new("niri")
-        .arg("validate")
-        .arg("-c")
-        .arg(path)
-        .output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let log = String::from_utf8_lossy(&output.stderr);
-    Err(format!("Niri rejected the candidate configuration.\n{}", log.trim()).into())
-}
-
-fn apply(path: &Path, block: &str) -> Result<(), Error> {
-    writable_file(path)?;
-    let directory = path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let fragment_path = directory.join(FRAGMENT);
-    let main = gio::File::for_path(path);
-    let fragment = gio::File::for_path(&fragment_path);
-    let (root, root_tag) = main.load_contents(gio::Cancellable::NONE)?;
-    let root = std::str::from_utf8(&root)?;
-    let contents = format!("{HEADER}\n{block}\n");
-    let existing = root.trim_end().ends_with(&format!("\n{HEADER}\n{INCLUDE}"))
-        || root.trim_end() == format!("{HEADER}\n{INCLUDE}");
-    let fragment_tag = if existing {
-        writable_file(&fragment_path)?;
-        let (bytes, tag) = fragment.load_contents(gio::Cancellable::NONE)?;
-        if managed_settings(std::str::from_utf8(&bytes)?).is_none() {
-            return Err("The cursor include has been edited outside Palobar. Update it using the KDL block below.".into());
-        }
-        tag
-    } else {
-        if fs::symlink_metadata(&fragment_path).is_ok() || root.contains(FRAGMENT) {
-            return Err(
-                "A cursor include already exists. Update it using the KDL block below.".into(),
-            );
-        }
-        None
-    };
-    let base = if existing {
-        &root[..root
-            .rfind(INCLUDE)
-            .ok_or("Could not locate the cursor include")?]
-    } else {
-        root
-    };
-    let staged = ValidationFile::new(directory, &contents)?;
-    let staged_name = staged
-        .0
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Invalid temporary filename")?;
-    let candidate =
-        ValidationFile::new(directory, &format!("{base}\ninclude \"{staged_name}\"\n"))?;
-    validate(&candidate.0)?;
-    if existing {
-        fragment.replace_contents(
-            contents.as_bytes(),
-            fragment_tag.as_deref(),
-            false,
-            gio::FileCreateFlags::NONE,
-            gio::Cancellable::NONE,
-        )?;
-    } else {
-        fs::hard_link(&staged.0, &fragment_path)?;
-        if let Err(error) = main.replace_contents(
-            format!("{root}\n{HEADER}\n{INCLUDE}\n").as_bytes(),
-            root_tag.as_deref(),
-            true,
-            gio::FileCreateFlags::NONE,
-            gio::Cancellable::NONE,
-        ) {
-            let _ = fs::remove_file(&fragment_path);
-            return Err(error.into());
-        }
-    }
-    Ok(())
 }
 
 fn roots() -> Vec<PathBuf> {
@@ -321,7 +206,9 @@ fn row(group: &gtk::Box, title: &str, hint: &str, last: bool) -> gtk::Box {
 }
 
 pub(super) fn build() -> gtk::ScrolledWindow {
-    let path = config_path();
+    let kind = compositor::detected_kind();
+    let sway = matches!(kind, Some(Kind::Sway));
+    let path = matches!(kind, Some(Kind::Niri)).then(config_path);
     let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
     page.add_css_class("prefs-page-body");
     let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -357,12 +244,18 @@ pub(super) fn build() -> gtk::ScrolledWindow {
     page.append(&preview);
 
     page.append(&label(
-        "Apply the settings to Niri, or copy the KDL block into your Niri configuration. Apps already running may need to be restarted.",
+        match kind {
+            Some(Kind::Sway) => "Apply the settings to the current Sway session. Copy the line into your Sway configuration to keep the settings across logins. Apps already running may need to be restarted.",
+            Some(Kind::Niri) => "Copy the KDL block into your Niri configuration to apply the settings. Apps already running may need to be restarted.",
+            None => "Connect to a supported compositor to see its cursor configuration syntax.",
+        },
         "prefs-muted",
     ));
-    let target = label(&path.to_string_lossy(), "prefs-muted");
-    target.set_selectable(true);
-    page.append(&target);
+    if let Some(path) = &path {
+        let target = label(&path.to_string_lossy(), "prefs-muted");
+        target.set_selectable(true);
+        page.append(&target);
+    }
     let example = label("", "monospace");
     example.set_selectable(true);
     example.add_css_class("prefs-group");
@@ -370,8 +263,11 @@ pub(super) fn build() -> gtk::ScrolledWindow {
     example.add_css_class("last");
     page.append(&example);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let copy = gtk::Button::with_label("Copy KDL");
-    let apply_button = gtk::Button::with_mnemonic("_Apply to Niri");
+    let copy = gtk::Button::with_label("Copy Configuration");
+    copy.set_visible(kind.is_some());
+    example.set_visible(kind.is_some());
+    let apply_button = gtk::Button::with_mnemonic("_Apply to Sway");
+    apply_button.set_visible(sway);
     for button in [&copy, &apply_button] {
         button.add_css_class("prefs-btn");
         actions.append(button);
@@ -398,7 +294,12 @@ pub(super) fn build() -> gtk::ScrolledWindow {
             };
             let name = item.string();
             let size = size.value().round() as u32;
-            example.set_text(&cursor_block(&name, size));
+            let snippet = if sway {
+                compositor::sway_cursor_command(&name, size).unwrap_or_default()
+            } else {
+                cursor_block(&name, size)
+            };
+            example.set_text(&snippet);
             let mut cached = cached.borrow_mut();
             if cached.0 != name {
                 *cached = (name.to_string(), cursor_bytes(&roots, &name));
@@ -434,14 +335,47 @@ pub(super) fn build() -> gtk::ScrolledWindow {
             }
         }
     });
-    let initial_path = path.clone();
+    apply_button.connect_clicked({
+        let theme = theme.downgrade();
+        let size = size.downgrade();
+        move |button| {
+            let (Some(theme), Some(size)) = (theme.upgrade(), size.upgrade()) else {
+                return;
+            };
+            let Some(item) = theme.selected_item().and_downcast::<gtk::StringObject>() else {
+                return;
+            };
+            let name = item.string().to_string();
+            let pixels = size.value().round() as u32;
+            let status = status.downgrade();
+            button.set_sensitive(false);
+            let button = button.downgrade();
+            glib::spawn_future_local(async move {
+                let result =
+                    compositor::query(move |backend| backend.set_cursor_theme(&name, pixels)).await;
+                if let Some(status) = status.upgrade() {
+                    match result {
+                        Ok(()) => status.set_text("Applied to the current Sway session."),
+                        Err(error) => {
+                            status.set_text(&format!("Could not apply cursor settings. {error}"))
+                        }
+                    }
+                }
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(true);
+                }
+            });
+        }
+    });
     page.connect_map(move |_| {
         if theme.model().is_none() {
-            let initial = fs::read_to_string(&initial_path)
-                .ok()
-                .filter(|root| root.trim_end().ends_with(&format!("{HEADER}\n{INCLUDE}")))
-                .and_then(|_| fs::read_to_string(initial_path.with_file_name(FRAGMENT)).ok())
-                .and_then(|text| managed_settings(&text));
+            let initial = path.as_ref().and_then(|path| {
+                fs::read_to_string(path)
+                    .ok()
+                    .filter(|root| root.trim_end().ends_with(&format!("{HEADER}\n{INCLUDE}")))
+                    .and_then(|_| fs::read_to_string(path.with_file_name(FRAGMENT)).ok())
+                    .and_then(|text| managed_settings(&text))
+            });
             let settings = gtk::Settings::default();
             let (name, pixels) = initial.unwrap_or_else(|| {
                 let name = std::env::var("XCURSOR_THEME")
@@ -490,39 +424,12 @@ pub(super) fn build() -> gtk::ScrolledWindow {
     });
     copy.connect_clicked({
         let example = example.clone();
-        move |button| button.clipboard().set_text(&example.text())
-    });
-    apply_button.connect_clicked(move |button| {
-        let block = example.text().to_string();
-        if block.is_empty() {
-            return;
-        }
-        let path = path.clone();
-        let status = status.downgrade();
-        let button = button.downgrade();
-        if let Some(button) = button.upgrade() {
-            button.set_sensitive(false);
-        }
-        glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || {
-                apply(&path, &block).map_err(|error| error.to_string())
-            })
-            .await;
-            if let Some(status) = status.upgrade() {
-                match result {
-                    Ok(Ok(())) => status.set_text(
-                        "Saved. Niri reloads the settings if this configuration is active.",
-                    ),
-                    Ok(Err(error)) => {
-                        status.set_text(&format!("Could not apply cursor settings. {error}"))
-                    }
-                    Err(_) => status.set_text("Could not apply cursor settings."),
-                }
+        move |button| {
+            let text = example.text();
+            if !text.is_empty() {
+                button.clipboard().set_text(&text);
             }
-            if let Some(button) = button.upgrade() {
-                button.set_sensitive(true);
-            }
-        });
+        }
     });
     gtk::ScrolledWindow::builder()
         .child(&page)

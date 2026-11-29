@@ -8,8 +8,8 @@ use gtk::{
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 use std::rc::Rc;
 
 const APP_ID: &str = "io.Astal.Palobar.RunCommandRust";
@@ -17,36 +17,20 @@ const APP_ID: &str = "io.Astal.Palobar.RunCommandRust";
 fn spawn_command(command_text: String, in_terminal: bool) {
     let terminal = if in_terminal { find_terminal() } else { None };
     let terminal_launched = terminal.is_some();
-    let result = if let Some((binary, flag)) = terminal {
-        let mut niri = Command::new("niri");
-        niri.args(["msg", "action", "spawn", "--"]);
-        niri.arg(binary);
-        if let Some(flag) = flag {
-            niri.arg(flag);
-        }
-        niri.args(["sh", "-c", &command_text]);
-        niri.output()
-    } else {
-        Command::new("niri")
-            .args(["msg", "action", "spawn-sh", "--", &command_text])
-            .output()
-    };
-
-    match result {
-        Ok(output) if output.status.success() => {
-            history::record_run(&command_text, terminal_launched);
-        }
-        Ok(output) => eprintln!(
-            "[run-command-rs] niri rejected command: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(error) => {
-            eprintln!("[run-command-rs] failed to ask niri to spawn command: {error}")
-        }
+    let mut argv = Vec::new();
+    if let Some((binary, flag)) = &terminal {
+        argv.push(OsStr::new(binary));
+        argv.extend(flag.iter().map(OsStr::new));
+    }
+    argv.extend(["sh", "-c", &command_text].map(OsStr::new));
+    let flags = gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE;
+    match gio::Subprocess::newv(&argv, flags) {
+        Ok(_) => history::record_run(&command_text, terminal_launched),
+        Err(error) => eprintln!("[run-command-rs] Could not launch command: {error}"),
     }
 }
 
-fn find_terminal() -> Option<(String, Option<&'static str>)> {
+pub(crate) fn find_terminal() -> Option<(String, Option<&'static str>)> {
     if executable_in_path("xdg-terminal-exec") {
         return Some(("xdg-terminal-exec".into(), None));
     }

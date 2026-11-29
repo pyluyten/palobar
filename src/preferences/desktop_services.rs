@@ -35,22 +35,6 @@ where
     status
 }
 
-fn page<F, Check>(heading: &str, check: Check) -> gtk::ScrolledWindow
-where
-    F: Future<Output = String> + 'static,
-    Check: Fn() -> F + 'static,
-{
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.add_css_class("prefs-page-body");
-    body.append(&label(heading, "prefs-group-title"));
-    body.append(&status(&body, check));
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&body)
-        .build()
-}
-
 async fn session_bus_names(method: &str) -> Result<Vec<String>, glib::Error> {
     let bus = gio::bus_get_future(gio::BusType::Session).await?;
     let reply = bus
@@ -69,7 +53,11 @@ async fn session_bus_names(method: &str) -> Result<Vec<String>, glib::Error> {
 }
 
 pub(super) fn applications() -> gtk::ScrolledWindow {
-    page("Desktop Portals", || async {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.add_css_class("prefs-page-body");
+
+    body.append(&label("Desktop Portals", "prefs-group-title"));
+    body.append(&status(&body, || async {
         let (Ok(running), Ok(activatable)) = (
             session_bus_names("ListNames").await,
             session_bus_names("ListActivatableNames").await,
@@ -77,6 +65,144 @@ pub(super) fn applications() -> gtk::ScrolledWindow {
             return "Could not check desktop portals on the session bus.".into();
         };
         portal_status(&running, &activatable)
+    }));
+    body.append(&label("Password Keyring", "prefs-group-title"));
+    body.append(&status(&body, password_keyring_status));
+    if matches!(
+        crate::compositor::detected_kind(),
+        Some(crate::compositor::Kind::Sway)
+    ) {
+        body.append(&label(
+            "Application Activation Environment",
+            "prefs-group-title",
+        ));
+        body.append(&status(&body, activation_environment_status));
+    }
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&body)
+        .build()
+}
+
+async fn password_keyring_status() -> String {
+    const SERVICE: &str = "org.freedesktop.secrets";
+    let Ok(running) = session_bus_names("ListNames").await else {
+        return "Could not check the password keyring on the session bus.".into();
+    };
+    if !running.iter().any(|name| name == SERVICE) {
+        return match session_bus_names("ListActivatableNames").await {
+            Ok(names) if names.iter().any(|name| name == SERVICE) =>
+                "Secret Service is available on demand. Launch an app that uses the keyring, then reopen this page to check whether the default keyring is locked.".into(),
+            Ok(_) => "No Secret Service provider is running or available on the session bus. On NixOS, enable services.gnome.gnome-keyring.enable or configure another Secret Service provider, then sign in again.".into(),
+            Err(_) => "Secret Service is not running. Could not check whether D-Bus can start it on demand.".into(),
+        };
+    }
+
+    match default_keyring_locked(SERVICE).await {
+        Ok(Some(true)) => "Secret Service is running, but the default keyring is locked. Apps such as Chrome may ask you to unlock it. For GNOME Keyring on NixOS, check enableGnomeKeyring on the PAM service used to sign in (for example, security.pam.services.greetd.enableGnomeKeyring). Automatic unlock requires a password-based login and a matching keyring password.".into(),
+        Ok(Some(false)) => "Secret Service is running and the default keyring is unlocked.".into(),
+        Ok(None) => "Secret Service is running. No default keyring is configured.".into(),
+        Err(_) => "Secret Service is running. Could not check whether the default keyring is locked.".into(),
+    }
+}
+
+async fn default_keyring_locked(service: &str) -> Result<Option<bool>, glib::Error> {
+    let bus = gio::bus_get_future(gio::BusType::Session).await?;
+    let reply = bus
+        .call_future(
+            Some(service),
+            "/org/freedesktop/secrets",
+            "org.freedesktop.Secret.Service",
+            "ReadAlias",
+            Some(&("default",).to_variant()),
+            Some(glib::VariantTy::new("(o)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await?;
+    let path: glib::variant::ObjectPath = reply.child_get(0);
+    if path.as_str() == "/" {
+        return Ok(None);
+    }
+
+    let reply = bus
+        .call_future(
+            Some(service),
+            path.as_str(),
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.Secret.Collection", "Locked").to_variant()),
+            Some(glib::VariantTy::new("(v)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await?;
+    let locked: glib::Variant = reply.child_get(0);
+    locked.get::<bool>().map(Some).ok_or_else(|| {
+        glib::Error::new(gio::IOErrorEnum::InvalidData, "Invalid keyring lock status")
+    })
+}
+
+async fn activation_environment_status() -> String {
+    let Ok(environment) = systemd_user_environment().await else {
+        return "Could not read the systemd user activation environment. The session bus does not expose its own activation environment for inspection.".into();
+    };
+
+    let mut problems = Vec::new();
+    for name in ["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"] {
+        let current = std::env::var(name).ok().filter(|value| !value.is_empty());
+        let imported = environment
+            .iter()
+            .filter_map(|entry| entry.split_once('='))
+            .find_map(|(key, value)| (key == name).then_some(value))
+            .filter(|value| !value.is_empty());
+        match (current.as_deref(), imported) {
+            (None, _) => problems.push(format!(
+                "{name} is missing from the Palobar process environment."
+            )),
+            (_, None) => problems.push(format!(
+                "{name} is missing from the systemd user environment."
+            )),
+            (Some(current), Some(imported)) if current != imported => {
+                problems.push(format!(
+                    "{name} differs between this session and the systemd user environment."
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    if problems.is_empty() {
+        return "WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP match this session in the systemd user environment.".into();
+    }
+
+    format!(
+        "{}\n\nApps started through D-Bus may fail to open. Make sure these variables are set when Sway starts, then add this line to your Sway configuration and log out and back in.\n\nexec dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP",
+        problems.join("\n"),
+    )
+}
+
+async fn systemd_user_environment() -> Result<Vec<String>, glib::Error> {
+    let bus = gio::bus_get_future(gio::BusType::Session).await?;
+    let reply = bus
+        .call_future(
+            Some("org.freedesktop.systemd1"),
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.systemd1.Manager", "Environment").to_variant()),
+            Some(glib::VariantTy::new("(v)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await?;
+    let environment: glib::Variant = reply.child_get(0);
+    environment.get().ok_or_else(|| {
+        glib::Error::new(
+            gio::IOErrorEnum::InvalidData,
+            "Invalid systemd environment reply",
+        )
     })
 }
 

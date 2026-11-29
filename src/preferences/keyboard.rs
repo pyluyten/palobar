@@ -1,18 +1,11 @@
 use super::{desktop_services, label};
+use crate::compositor::{self, Action, KeyboardLayouts as Layouts};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::rc::Rc;
-
-#[derive(Deserialize)]
-struct Layouts {
-    names: Vec<String>,
-    current_idx: usize,
-}
 
 type Services = &'static [(&'static str, &'static [&'static str])];
 const IBUS: Services = &[("org.freedesktop.IBus", &["ibus-setup"])];
@@ -26,31 +19,6 @@ const FCITX: Services = &[
         &["fcitx-configtool", "fcitx-config-gtk3", "fcitx-config"],
     ),
 ];
-
-async fn niri(args: &[&str]) -> Result<String, String> {
-    let argv: Vec<_> = ["niri", "msg"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .map(OsStr::new)
-        .collect();
-    let process = gio::Subprocess::newv(
-        &argv,
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
-    )
-    .map_err(|error| error.to_string())?;
-    let (output, error) = process
-        .communicate_utf8_future(None)
-        .await
-        .map_err(|error| error.to_string())?;
-    if process.is_successful() {
-        Ok(output.map_or_else(String::new, |text| text.to_string()))
-    } else {
-        Err(error.filter(|text| !text.trim().is_empty()).map_or_else(
-            || "Niri rejected the request.".to_owned(),
-            |text| text.trim().to_owned(),
-        ))
-    }
-}
 
 fn alert(window: &glib::WeakRef<gtk::ApplicationWindow>, title: &str, detail: &str) {
     let Some(window) = window.upgrade() else {
@@ -216,7 +184,7 @@ fn render_layouts(
         }
         Err(error) => {
             row(group, true).append(&label(
-                &format!("Could not load Niri keyboard layouts. {error}"),
+                &format!("Could not load keyboard layouts. {error}"),
                 "prefs-muted",
             ));
             return;
@@ -268,13 +236,21 @@ fn refresh(
     let window = window.clone();
     glib::spawn_future_local(async move {
         if let Some(index) = switch_to {
-            if let Err(error) = niri(&["action", "switch-layout", &index.to_string()]).await {
-                alert(&window, "Could not switch keyboard layout", &error);
+            if let Err(error) = compositor::query(move |backend| {
+                backend.execute(Action::SwitchKeyboardLayout(index))
+            })
+            .await
+            {
+                alert(
+                    &window,
+                    "Could not switch keyboard layout",
+                    &error.to_string(),
+                );
             }
         }
-        let layouts = niri(&["--json", "keyboard-layouts"])
+        let layouts = compositor::query(|backend| backend.keyboard_layouts())
             .await
-            .and_then(|output| serde_json::from_str(&output).map_err(|error| error.to_string()));
+            .map_err(|error| error.to_string());
         if let Some(group) = group.upgrade() {
             render_layouts(&group, &window, layouts);
             group.set_sensitive(true);
@@ -857,8 +833,14 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
         move |_| {
             let window = window.clone();
             glib::spawn_future_local(async move {
-                if let Err(error) = niri(&["action", "show-hotkey-overlay"]).await {
-                    alert(&window, "Could not show keyboard shortcuts", &error);
+                if let Err(error) =
+                    compositor::query(|backend| backend.execute(Action::ShowShortcutOverlay)).await
+                {
+                    alert(
+                        &window,
+                        "Could not show keyboard shortcuts",
+                        &error.to_string(),
+                    );
                 }
             });
         }

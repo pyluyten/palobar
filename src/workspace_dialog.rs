@@ -1,74 +1,25 @@
+use crate::compositor::{self, Action, Change, Window, WindowId, Workspace, WorkspaceId};
 use crate::panel_popup;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
-use serde::Deserialize;
-use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::ffi::OsString;
 use std::rc::Rc;
-use std::time::Duration;
 
 pub const ACTION: &str = "display-workspaces";
 const CLASS: &str = "workspace-dialog-window";
 
-#[derive(Deserialize)]
-struct Workspace {
-    id: u64,
-    idx: u64,
-    name: Option<String>,
-    output: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Window {
-    id: u64,
-    workspace_id: Option<u64>,
-    title: Option<String>,
-    app_id: Option<String>,
-    layout: Option<Layout>,
-}
-
-#[derive(Deserialize)]
-struct Layout {
-    pos_in_scrolling_layout: Option<(u64, u64)>,
-}
-
-fn request(message: Value) -> Result<Value, String> {
-    (|| -> Result<Value, Box<dyn std::error::Error>> {
-        let socket = std::env::var_os("NIRI_SOCKET").ok_or("NIRI_SOCKET is unavailable")?;
-        let mut stream = UnixStream::connect(socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-        serde_json::to_writer(&mut stream, &message)?;
-        stream.write_all(b"\n")?;
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply)?;
-        let mut reply: Value = serde_json::from_str(&reply)?;
-        if reply.get("Ok").is_some() {
-            Ok(reply["Ok"].take())
-        } else {
-            Err(reply["Err"]
-                .as_str()
-                .unwrap_or("Niri rejected the request")
-                .to_owned()
-                .into())
-        }
-    })()
-    .map_err(|error| error.to_string())
-}
-
-fn snapshot() -> Result<(Vec<Workspace>, Vec<Window>), String> {
-    let mut workspaces = request(json!("Workspaces"))?;
-    let mut windows = request(json!("Windows"))?;
-    Ok((
-        serde_json::from_value(workspaces["Workspaces"].take())
-            .map_err(|error| error.to_string())?,
-        serde_json::from_value(windows["Windows"].take()).map_err(|error| error.to_string())?,
-    ))
+fn snapshot() -> compositor::Result<(Vec<Workspace>, Vec<Window>)> {
+    let backend = compositor::active()?;
+    let workspaces = backend.workspaces()?;
+    let windows = match backend.windows() {
+        Ok(windows) => windows,
+        Err(compositor::Error::Unsupported(_, _)) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    Ok((workspaces, windows))
 }
 
 type Tile = (glib::WeakRef<gtk::Button>, glib::WeakRef<gtk::Box>);
@@ -88,8 +39,8 @@ struct Dialog {
     status: gtk::Label,
     loading: Cell<bool>,
     moving: Cell<bool>,
-    tiles: RefCell<HashMap<u64, Tile>>,
-    closed_during_load: RefCell<HashSet<u64>>,
+    tiles: RefCell<HashMap<WindowId, Tile>>,
+    closed_during_load: RefCell<HashSet<WindowId>>,
 }
 
 impl Dialog {
@@ -118,13 +69,13 @@ impl Dialog {
         });
     }
 
-    fn action(self: &Rc<Self>, action: Value, message: &'static str, after: AfterAction) {
+    fn action(self: &Rc<Self>, action: Action, message: &'static str, after: AfterAction) {
         if after == AfterAction::Reload && self.moving.replace(true) {
             return;
         }
         let dialog = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || request(json!({"Action": action}))).await;
+            let result = gio::spawn_blocking(move || compositor::execute(action)).await;
             let Some(dialog) = dialog.upgrade() else {
                 return;
             };
@@ -150,7 +101,7 @@ impl Dialog {
         });
     }
 
-    fn remove_window(&self, id: u64) {
+    fn remove_window(&self, id: WindowId) {
         if self.loading.get() {
             self.closed_during_load.borrow_mut().insert(id);
         }
@@ -181,7 +132,7 @@ impl Dialog {
             .filter_map(|workspace| workspace.output.as_ref())
             .collect::<HashSet<_>>();
         let show_output = outputs.len() > 1;
-        let mut groups: HashMap<u64, Vec<Window>> = HashMap::new();
+        let mut groups: HashMap<WorkspaceId, Vec<Window>> = HashMap::new();
         for window in windows {
             if let Some(id) = window.workspace_id {
                 if !self.closed_during_load.borrow().contains(&window.id) {
@@ -242,6 +193,7 @@ impl Dialog {
         revert.set_tooltip_text(Some("Revert"));
         revert.update_property(&[gtk::accessible::Property::Label("Revert workspace name")]);
         revert.set_sensitive(workspace.name.is_some());
+        revert.set_visible(workspace.can_clear_name);
         let cancel = button("Cancel");
         cancel.set_visible(false);
         let stop_editing = {
@@ -286,11 +238,11 @@ impl Dialog {
                 }
                 let (action, error_message) = match &name {
                     Some(name) => (
-                        json!({"SetWorkspaceName": {"name": name, "workspace": {"Id": id}}}),
+                        Action::SetWorkspaceName(id, Some(name.clone())),
                         "Could not rename the workspace.",
                     ),
                     None => (
-                        json!({"UnsetWorkspaceName": {"reference": {"Id": id}}}),
+                        Action::SetWorkspaceName(id, None),
                         "Could not revert the workspace name.",
                     ),
                 };
@@ -305,8 +257,7 @@ impl Dialog {
                 );
                 let title = format!("{}{output}", name.as_deref().unwrap_or(&fallback));
                 glib::spawn_future_local(async move {
-                    let result =
-                        gio::spawn_blocking(move || request(json!({"Action": action}))).await;
+                    let result = gio::spawn_blocking(move || compositor::execute(action)).await;
                     let (Some(header), Some(dialog)) = (header.upgrade(), dialog.upgrade()) else {
                         return;
                     };
@@ -380,12 +331,7 @@ impl Dialog {
 
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         columns.add_css_class("workspace-dialog-columns");
-        let position = |window: &Window| {
-            window
-                .layout
-                .as_ref()
-                .and_then(|layout| layout.pos_in_scrolling_layout)
-        };
+        let position = |window: &Window| window.layout_position;
         windows.sort_by_key(|window| (position(window).unwrap_or((u64::MAX, 0)), window.id));
         let mut previous = None;
         let mut column = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -434,7 +380,7 @@ impl Dialog {
                     return;
                 }
                 dialog.action(
-                    json!({"FocusWindow": {"id": id}}),
+                    Action::FocusWindow(id),
                     "Could not focus the window.",
                     AfterAction::Close,
                 );
@@ -503,26 +449,58 @@ impl Dialog {
             let dialog = Rc::downgrade(self);
             let clear = clear.clone();
             move |drag, dx, dy| {
-                if !clear(drag) || !drag.current_event().is_some_and(|event| {
-                    matches!(event.event_type(), gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd)
-                }) { return; }
-                let (Some(dialog), Some(tile), Some((x, y))) = (dialog.upgrade(), drag.widget(), drag.start_point()) else { return };
-                if dialog.moving.get() || dialog.loading.get() { return; }
-                let Some(point) = tile.compute_point(&dialog.overlay, &graphene::Point::new((x + dx) as f32, (y + dy) as f32)) else { return };
-                let mut picked = dialog.overlay.pick(point.x().into(), point.y().into(), gtk::PickFlags::DEFAULT);
+                if !clear(drag)
+                    || !drag.current_event().is_some_and(|event| {
+                        matches!(
+                            event.event_type(),
+                            gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd
+                        )
+                    })
+                {
+                    return;
+                }
+                let (Some(dialog), Some(tile), Some((x, y))) =
+                    (dialog.upgrade(), drag.widget(), drag.start_point())
+                else {
+                    return;
+                };
+                if dialog.moving.get() || dialog.loading.get() {
+                    return;
+                }
+                let Some(point) = tile.compute_point(
+                    &dialog.overlay,
+                    &graphene::Point::new((x + dx) as f32, (y + dy) as f32),
+                ) else {
+                    return;
+                };
+                let mut picked = dialog.overlay.pick(
+                    point.x().into(),
+                    point.y().into(),
+                    gtk::PickFlags::DEFAULT,
+                );
                 let mut destination = None;
                 while let Some(widget) = picked {
-                    if let Some(id) = widget.widget_name().strip_prefix("workspace-destination-").and_then(|id| id.parse::<u64>().ok()) {
+                    if let Some(id) = widget
+                        .widget_name()
+                        .strip_prefix("workspace-destination-")
+                        .and_then(|id| id.parse::<WorkspaceId>().ok())
+                    {
                         destination = Some(id);
                         break;
                     }
                     picked = widget.parent();
                 }
                 match destination {
-                    Some(target) if Some(target) != workspace => dialog.action(json!({
-                        "MoveWindowToWorkspace": {"window_id": id, "reference": {"Id": target}, "focus": false}
-                    }), "Could not move the window.", AfterAction::Reload),
-                    None => dialog.action(json!({"CloseWindow": {"id": id}}), "Could not close the window.", AfterAction::KeepOpen),
+                    Some(target) if Some(target) != workspace => dialog.action(
+                        Action::MoveWindowToWorkspace(id, target),
+                        "Could not move the window.",
+                        AfterAction::Reload,
+                    ),
+                    None => dialog.action(
+                        Action::CloseWindow(id),
+                        "Could not close the window.",
+                        AfterAction::KeepOpen,
+                    ),
                     _ => {}
                 }
             }
@@ -566,31 +544,6 @@ fn button(label: &str) -> gtk::Button {
     let button = gtk::Button::with_label(label);
     button.add_css_class("workspace-dialog-button");
     button
-}
-
-fn watch_closed(window: &gtk::ApplicationWindow, dialog: &Rc<Dialog>) {
-    let args = ["niri", "msg", "--json", "event-stream"].map(OsStr::new);
-    let Ok(process) = gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE) else {
-        return;
-    };
-    let Some(stdout) = process.stdout_pipe() else {
-        return;
-    };
-    let input = gio::DataInputStream::new(&stdout);
-    window.connect_unrealize(move |_| process.force_exit());
-    let dialog = Rc::downgrade(dialog);
-    glib::spawn_future_local(async move {
-        while let Ok(Some(line)) = input.read_line_future(glib::Priority::DEFAULT).await {
-            let Some(dialog) = dialog.upgrade() else {
-                break;
-            };
-            if let Ok(event) = serde_json::from_slice::<Value>(&line) {
-                if let Some(id) = event["WindowClosed"]["id"].as_u64() {
-                    dialog.remove_window(id);
-                }
-            }
-        }
-    });
 }
 
 pub fn close(app: &gtk::Application) {
@@ -691,7 +644,14 @@ pub fn open(app: &gtk::Application, monitor: &gdk::Monitor) {
         tiles: RefCell::default(),
         closed_during_load: RefCell::default(),
     });
-    watch_closed(&window, &dialog);
+    compositor::observe(&window, {
+        let dialog = Rc::downgrade(&dialog);
+        move |_, change| {
+            if let (Some(dialog), Change::WindowClosed(id)) = (dialog.upgrade(), change) {
+                dialog.remove_window(id);
+            }
+        }
+    });
     window.connect_unrealize({
         let dialog = dialog.clone();
         move |_| {

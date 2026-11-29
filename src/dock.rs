@@ -1,41 +1,13 @@
+use crate::compositor::{self, Action, Change, Window, WindowId};
 use crate::config::{read_config, update_config};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::process::Command;
 use std::rc::Rc;
-
-#[derive(Clone, Deserialize, PartialEq, Eq)]
-struct NiriWindow {
-    id: u64,
-    app_id: Option<String>,
-    title: Option<String>,
-    pid: Option<u32>,
-    is_focused: bool,
-}
-
-impl NiriWindow {
-    fn app_name(&self) -> &str {
-        self.app_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .or(self.title.as_deref())
-            .unwrap_or("")
-    }
-}
-
-#[derive(Deserialize)]
-enum WindowEvent {
-    WindowsChanged { windows: Vec<NiriWindow> },
-    WindowOpenedOrChanged { window: NiriWindow },
-    WindowClosed { id: u64 },
-    WindowFocusChanged { id: Option<u64> },
-}
 
 fn app_key(id: &str) -> String {
     let lower = id.trim().to_lowercase();
@@ -141,14 +113,10 @@ fn run_action(
     }
 }
 
-fn window_action(action: &str, id: u64) -> Result<(), String> {
-    run_command("niri", &["msg", "action", action, "--id", &id.to_string()]).map(drop)
-}
-
-fn kill_window(id: u64, pid: u32) -> Result<(), String> {
-    let output = run_command("niri", &["msg", "--json", "windows"])?;
-    let windows: Vec<NiriWindow> =
-        serde_json::from_slice(&output).map_err(|error| error.to_string())?;
+fn kill_window(id: WindowId, pid: u32) -> Result<(), String> {
+    let windows = compositor::active()
+        .and_then(|backend| backend.windows())
+        .map_err(|error| error.to_string())?;
     if pid <= 1
         || !windows
             .iter()
@@ -183,7 +151,7 @@ type DockRef = Rc<RefCell<Dock>>;
 #[derive(PartialEq, Eq)]
 struct ItemKey {
     desktop_id: Option<glib::GString>,
-    window_id: Option<u64>,
+    window_id: Option<WindowId>,
     pid: Option<u32>,
     fallback_name: Option<String>,
     favorite: bool,
@@ -201,7 +169,7 @@ struct Dock {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     container: glib::WeakRef<gtk::Box>,
     config: gio::File,
-    windows: Vec<NiriWindow>,
+    windows: Vec<Window>,
     menu: Option<gtk::Popover>,
     rendered: Option<Vec<ItemKey>>,
     applications: ApplicationsButton,
@@ -240,7 +208,7 @@ fn show_menu(
     dock: &DockRef,
     button: &gtk::Button,
     desktop: Option<&gio::DesktopAppInfo>,
-    running: Option<&NiriWindow>,
+    running: Option<&Window>,
     favorite: bool,
 ) {
     close_menu(dock);
@@ -270,7 +238,9 @@ fn show_menu(
         let pid = running.pid.filter(|pid| *pid > 1);
         menu_button(&actions, "Close", true, dock, move |dock| {
             if let Some(window) = dock.borrow().window.upgrade() {
-                run_action(&window, false, move || window_action("close-window", id));
+                run_action(&window, false, move || {
+                    compositor::execute(Action::CloseWindow(id)).map_err(|error| error.to_string())
+                });
             }
         });
         menu_button(&actions, "Force Kill", pid.is_some(), dock, move |dock| {
@@ -305,13 +275,23 @@ fn append_app(
     container: &gtk::Box,
     dock: &DockRef,
     desktop: Option<gio::DesktopAppInfo>,
-    running: Option<NiriWindow>,
+    running: Option<Window>,
     favorite: bool,
 ) {
     let name = desktop
         .as_ref()
         .map(|app| app.display_name().to_string())
-        .or_else(|| running.as_ref().map(|window| window.app_name().to_owned()))
+        .or_else(|| {
+            running.as_ref().map(|window| {
+                window
+                    .app_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .or(window.title.as_deref())
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+        })
         .unwrap_or_else(|| "Application".to_owned());
     let icon = desktop
         .as_ref()
@@ -353,8 +333,15 @@ fn append_app(
         };
         if let Some(id) = id {
             run_action(&window, true, move || {
-                run_command("niri", &["msg", "action", "close-overview"])?;
-                window_action("focus-window", id)
+                let backend = compositor::active().map_err(|error| error.to_string())?;
+                if backend.supports_overview() {
+                    backend
+                        .execute(Action::CloseOverview)
+                        .map_err(|error| error.to_string())?;
+                }
+                backend
+                    .execute(Action::FocusWindow(id))
+                    .map_err(|error| error.to_string())
             });
         } else if let Some(app) = &app {
             launch(app, &window, false);
@@ -385,9 +372,16 @@ fn rebuild(dock: &DockRef) {
         let dock = dock.borrow();
         (dock.config.clone(), dock.windows.clone())
     };
-    let mut running: Vec<(String, NiriWindow)> = Vec::new();
+    let mut running: Vec<(String, Window)> = Vec::new();
     for window in windows {
-        let key = app_key(window.app_name());
+        let key = app_key(
+            window
+                .app_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .or(window.title.as_deref())
+                .unwrap_or_default(),
+        );
         if key.is_empty() {
             continue;
         }
@@ -435,7 +429,15 @@ fn rebuild(dock: &DockRef) {
         .filter_map(|app| app.downcast().ok())
         .collect();
     for (_, window) in running {
-        let app = desktop_app(window.app_name(), &installed);
+        let app = desktop_app(
+            window
+                .app_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .or(window.title.as_deref())
+                .unwrap_or_default(),
+            &installed,
+        );
         items.push((app, Some(window), false));
     }
     let rendered = items
@@ -444,10 +446,15 @@ fn rebuild(dock: &DockRef) {
             desktop_id: app.as_ref().and_then(|app| app.id()),
             window_id: window.as_ref().map(|window| window.id),
             pid: window.as_ref().and_then(|window| window.pid),
-            fallback_name: window
-                .as_ref()
-                .filter(|_| app.is_none())
-                .map(|window| window.app_name().to_owned()),
+            fallback_name: window.as_ref().filter(|_| app.is_none()).map(|window| {
+                window
+                    .app_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .or(window.title.as_deref())
+                    .unwrap_or_default()
+                    .to_owned()
+            }),
             favorite: *favorite,
         })
         .collect();
@@ -516,67 +523,6 @@ fn update_favorite(dock: &DockRef, id: &str, add: bool) -> bool {
             false
         }
     }
-}
-
-fn update_windows(dock: &DockRef, event: WindowEvent) -> bool {
-    let windows = &mut dock.borrow_mut().windows;
-    match event {
-        WindowEvent::WindowsChanged { windows: snapshot } => {
-            if *windows == snapshot {
-                return false;
-            }
-            *windows = snapshot;
-        }
-        WindowEvent::WindowOpenedOrChanged { window } => {
-            if let Some(existing) = windows.iter_mut().find(|existing| existing.id == window.id) {
-                if *existing == window {
-                    return false;
-                }
-                *existing = window;
-            } else {
-                windows.push(window);
-            }
-        }
-        WindowEvent::WindowClosed { id } => {
-            let len = windows.len();
-            windows.retain(|window| window.id != id);
-            return windows.len() != len;
-        }
-        WindowEvent::WindowFocusChanged { id: None } => return false,
-        WindowEvent::WindowFocusChanged { id: Some(id) } => {
-            let mut changed = false;
-            for window in windows {
-                let focused = window.id == id;
-                changed |= window.is_focused != focused;
-                window.is_focused = focused;
-            }
-            return changed;
-        }
-    }
-    true
-}
-
-fn watch_windows(dock: &DockRef, window: &gtk::ApplicationWindow) -> Result<(), glib::Error> {
-    let process = gio::Subprocess::newv(
-        &["niri", "msg", "-j", "event-stream"].map(OsStr::new),
-        gio::SubprocessFlags::STDOUT_PIPE,
-    )?;
-    let input = gio::DataInputStream::new(&process.stdout_pipe().expect("stdout pipe requested"));
-    let dock = dock.clone();
-    let reader = glib::spawn_future_local(async move {
-        while let Ok(Some(line)) = input.read_line_future(glib::Priority::DEFAULT).await {
-            if let Ok(event) = serde_json::from_slice(&line) {
-                if update_windows(&dock, event) {
-                    rebuild(&dock);
-                }
-            }
-        }
-    });
-    window.connect_unrealize(move |_| {
-        reader.abort();
-        process.force_exit();
-    });
-    Ok(())
 }
 
 const APP_ID: &str = "io.Astal.Palobar.RustDock";
@@ -880,10 +826,20 @@ fn dock_contents(window: &gtk::ApplicationWindow, applications: ApplicationsButt
     }
     let close_dock = dock.clone();
     window.connect_unrealize(move |_| close_menu(&close_dock));
-    rebuild(&dock);
-    if let Err(error) = watch_windows(&dock, window) {
-        report(error);
-    }
+    compositor::observe(window, {
+        let dock = Rc::downgrade(&dock);
+        move |state, change| {
+            if matches!(
+                change,
+                Change::Initial | Change::Windows | Change::WindowClosed(_) | Change::Disconnected
+            ) {
+                if let Some(dock) = dock.upgrade() {
+                    dock.borrow_mut().windows.clone_from(&state.windows);
+                    rebuild(&dock);
+                }
+            }
+        }
+    });
     container
 }
 

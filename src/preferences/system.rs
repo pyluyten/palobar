@@ -96,22 +96,6 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn niri_version() -> Option<String> {
-    if let Some(version) = command("niri", &["msg", "-j", "version"])
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|json| {
-            json["compositor"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        })
-    {
-        return Some(version);
-    }
-    command("niri", &["--version"])
-        .map(|version| version.strip_prefix("niri ").unwrap_or(&version).to_owned())
-}
-
 fn graphics() -> Option<String> {
     let listing = command("lspci", &["-mm"]).unwrap_or_default();
     let mut names: BTreeSet<_> = listing
@@ -268,6 +252,9 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     for field in std::iter::once(&os).chain(&hardware) {
         append_field(&summary, field, false);
     }
+    let compositor = crate::compositor::detected_kind()
+        .map_or_else(|| "Unknown".into(), |kind| kind.name().to_owned());
+    append_field(&summary, &("Compositor", Some(compositor)), false);
     let details = gtk::Button::with_mnemonic("System _Information");
     details.add_css_class("prefs-btn");
     row(&summary, true).append(&details);
@@ -290,10 +277,15 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
             windowing.clone(),
         );
         glib::spawn_future_local(async move {
-            let (graphics, niri, architecture) =
-                gio::spawn_blocking(|| (graphics(), niri_version(), command("uname", &["-m"])))
-                    .await
-                    .unwrap_or_default();
+            let (graphics, compositor_version, architecture) = gio::spawn_blocking(|| {
+                (
+                    graphics(),
+                    crate::compositor::version(),
+                    command("uname", &["-m"]),
+                )
+            })
+            .await
+            .unwrap_or_default();
             if let Some(button) = button.upgrade() {
                 button.set_sensitive(true);
             }
@@ -310,7 +302,7 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
                 os,
                 ("OS Build", os_info("BUILD_ID")),
                 ("Architecture", architecture),
-                ("Niri Version", niri),
+                ("Compositor Version", compositor_version),
                 (
                     "Palobar Version",
                     Some(include_str!("../../VERSION").trim().to_owned()),

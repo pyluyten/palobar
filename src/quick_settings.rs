@@ -80,12 +80,13 @@ fn labeled_button(icon: &str, label: &str, class: &str) -> (gtk::Button, gtk::Im
     (button, image)
 }
 
-fn session_button(
-    button: &gtk::Button,
-    window: &gtk::ApplicationWindow,
-    args: Vec<&'static str>,
-    screenshot: bool,
-) {
+#[derive(Clone)]
+enum SessionAction {
+    Compositor(crate::compositor::Action),
+    Command(&'static [&'static str]),
+}
+
+fn session_button(button: &gtk::Button, window: &gtk::ApplicationWindow, action: SessionAction) {
     let window = window.downgrade();
     button.connect_clicked(move |_| {
         let Some(window) = window.upgrade() else {
@@ -95,12 +96,23 @@ fn session_button(
             return;
         };
         let hold = app.hold();
-        let args = args.clone();
+        let action = action.clone();
         glib::spawn_future_local(async move {
-            if screenshot {
+            if matches!(
+                action,
+                SessionAction::Compositor(crate::compositor::Action::OpenScreenshot)
+            ) {
                 glib::timeout_future(Duration::from_millis(150)).await;
             }
-            if let Err(error) = command(&args).await {
+            let result = match action {
+                SessionAction::Command(args) => command(args).await.map(drop),
+                SessionAction::Compositor(action) => {
+                    crate::compositor::query(move |backend| backend.execute(action))
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+            };
+            if let Err(error) = result {
                 report(&error);
             }
             drop(hold);
@@ -121,8 +133,7 @@ fn header(card: &gtk::Box, window: &gtk::ApplicationWindow, battery: &Battery) {
     session_button(
         &screenshot,
         window,
-        vec!["niri", "msg", "action", "screenshot"],
-        true,
+        SessionAction::Compositor(crate::compositor::Action::OpenScreenshot),
     );
     row.append(&screenshot);
 
@@ -169,29 +180,29 @@ fn header(card: &gtk::Box, window: &gtk::ApplicationWindow, battery: &Battery) {
         (
             "system-log-out-symbolic",
             "Log Out",
-            vec!["niri", "msg", "action", "quit", "--skip-confirmation"],
+            SessionAction::Compositor(crate::compositor::Action::LogOut),
         ),
         (
             "media-playback-pause-symbolic",
             "Suspend",
-            vec!["systemctl", "suspend"],
+            SessionAction::Command(&["systemctl", "suspend"]),
         ),
         (
             "system-reboot-symbolic",
             "Restart",
-            vec!["systemctl", "reboot"],
+            SessionAction::Command(&["systemctl", "reboot"]),
         ),
         (
             "system-shutdown-symbolic",
             "Power Off",
-            vec!["systemctl", "poweroff"],
+            SessionAction::Command(&["systemctl", "poweroff"]),
         ),
     ] {
         let (button, _) = labeled_button(icon, label, "qs-power-item");
         if label == "Power Off" {
             button.add_css_class("danger");
         }
-        session_button(&button, window, args, false);
+        session_button(&button, window, args);
         menu.append(&button);
     }
     let weak_menu = menu.downgrade();
