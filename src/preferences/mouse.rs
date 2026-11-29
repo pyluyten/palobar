@@ -247,6 +247,7 @@ pub(super) fn build() -> gtk::ScrolledWindow {
         match kind {
             Some(Kind::Sway) => "Apply the settings to the current Sway session. Copy the line into your Sway configuration to keep the settings across logins. Apps already running may need to be restarted.",
             Some(Kind::Niri) => "Copy the KDL block into your Niri configuration to apply the settings. Apps already running may need to be restarted.",
+            Some(Kind::Hyprland) => "Cursor settings are not supported on Hyprland yet.",
             None => "Connect to a supported compositor to see its cursor configuration syntax.",
         },
         "prefs-muted",
@@ -264,8 +265,8 @@ pub(super) fn build() -> gtk::ScrolledWindow {
     page.append(&example);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let copy = gtk::Button::with_label("Copy Configuration");
-    copy.set_visible(kind.is_some());
-    example.set_visible(kind.is_some());
+    copy.set_visible(matches!(kind, Some(Kind::Sway | Kind::Niri)));
+    example.set_visible(matches!(kind, Some(Kind::Sway | Kind::Niri)));
     let apply_button = gtk::Button::with_mnemonic("_Apply to Sway");
     apply_button.set_visible(sway);
     for button in [&copy, &apply_button] {

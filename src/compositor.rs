@@ -1,3 +1,4 @@
+mod hyprland;
 mod niri;
 mod sway;
 
@@ -126,6 +127,7 @@ pub(crate) enum Action {
 pub(crate) enum Kind {
     Niri,
     Sway,
+    Hyprland,
 }
 
 impl Kind {
@@ -133,6 +135,7 @@ impl Kind {
         match self {
             Self::Niri => "Niri",
             Self::Sway => "Sway",
+            Self::Hyprland => "Hyprland",
         }
     }
 }
@@ -151,25 +154,45 @@ fn socket(variable: &str) -> Option<PathBuf> {
 fn detect() -> Option<(Kind, PathBuf)> {
     let niri = socket("NIRI_SOCKET");
     let sway = socket("SWAYSOCK");
-    let sway_desktop = std::env::var("XDG_CURRENT_DESKTOP")
-        .ok()
-        .is_some_and(|desktop| {
-            desktop.split(':').find_map(|name| {
-                if name.eq_ignore_ascii_case("sway") {
-                    Some(true)
-                } else if name.eq_ignore_ascii_case("niri") {
-                    Some(false)
+    let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
+        .filter(|signature| {
+            use std::path::{Component, Path};
+            let mut components = Path::new(signature).components();
+            matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+        })
+        .and_then(|signature| {
+            let path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?)
+                .join("hypr")
+                .join(signature)
+                .join(".socket.sock");
+            std::fs::metadata(&path)
+                .ok()?
+                .file_type()
+                .is_socket()
+                .then_some(path)
+        });
+    let candidates = [
+        (Kind::Niri, niri),
+        (Kind::Sway, sway),
+        (Kind::Hyprland, hyprland),
+    ];
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    desktop
+        .split(':')
+        .find_map(|name| {
+            candidates.iter().find_map(|(kind, socket)| {
+                if kind.name().eq_ignore_ascii_case(name) {
+                    socket.clone().map(|socket| (*kind, socket))
                 } else {
                     None
                 }
-            }) == Some(true)
-        });
-    match (niri, sway) {
-        (Some(_), Some(path)) if sway_desktop => Some((Kind::Sway, path)),
-        (Some(path), _) => Some((Kind::Niri, path)),
-        (None, Some(path)) => Some((Kind::Sway, path)),
-        (None, None) => None,
-    }
+            })
+        })
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .find_map(|(kind, socket)| socket.map(|socket| (kind, socket)))
+        })
 }
 
 pub(crate) fn detected_kind() -> Option<Kind> {
@@ -233,6 +256,7 @@ pub(crate) fn active() -> Result<Box<dyn Compositor>> {
     match detect() {
         Some((Kind::Niri, socket)) => Ok(Box::new(niri::Niri::new(socket))),
         Some((Kind::Sway, socket)) => Ok(Box::new(sway::Sway::new(socket))),
+        Some((Kind::Hyprland, socket)) => Ok(Box::new(hyprland::Hyprland::new(socket))),
         None if std::path::Path::new("/.flatpak-info").is_file() => Err(Error::Request(
             "The compositor IPC socket is unavailable inside Flatpak. Run Palobar from a terminal outside Flatpak or from a compositor key binding.".into(),
         )),
@@ -333,7 +357,7 @@ pub(crate) fn version() -> Option<String> {
         .ok()
         .filter(|version| !version.is_empty())
         .or_else(|| match detected_kind() {
-            Some(Kind::Sway) => None,
+            Some(Kind::Sway | Kind::Hyprland) => None,
             _ => niri::installed_version(),
         })
 }

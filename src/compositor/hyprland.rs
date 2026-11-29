@@ -1,0 +1,429 @@
+use super::{
+    Action, Compositor, Configuration, Error, Event, EventFuture, EventHandler, KeyboardLayouts,
+    Kind, Output, OutputSetting, Result, Window, WindowId, Workspace, WorkspaceId,
+};
+use gtk::prelude::*;
+use gtk::{gio, glib};
+use serde::{de::DeserializeOwned, Deserialize};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const MAX_REPLY: u64 = 8 * 1024 * 1024;
+const MAX_EVENT: usize = 64 * 1024;
+
+#[derive(Clone)]
+pub(super) struct Hyprland {
+    socket: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct HyprWorkspace {
+    id: i64,
+    name: String,
+    monitor: String,
+}
+
+#[derive(Deserialize)]
+struct WorkspaceRef {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Monitor {
+    focused: bool,
+    active_workspace: WorkspaceRef,
+    special_workspace: WorkspaceRef,
+}
+
+#[derive(Deserialize)]
+struct Client {
+    address: String,
+    workspace: WorkspaceRef,
+    mapped: bool,
+    class: String,
+    title: String,
+    pid: i64,
+}
+
+#[derive(Deserialize)]
+struct Version {
+    version: String,
+}
+
+fn unsupported(feature: &'static str) -> Error {
+    Error::Unsupported(Kind::Hyprland, feature)
+}
+
+fn ipc_error(error: impl std::fmt::Display) -> Error {
+    Error::Request(format!("Hyprland IPC: {error}"))
+}
+
+fn window_id(address: &str) -> Option<WindowId> {
+    u64::from_str_radix(address.strip_prefix("0x")?, 16)
+        .ok()
+        .filter(|&id| id != 0)
+        .map(WindowId)
+}
+
+fn lua_string(value: &str) -> String {
+    let mut literal = String::from("\"");
+    for character in value.chars() {
+        match character {
+            '"' | '\\' => {
+                literal.push('\\');
+                literal.push(character);
+            }
+            c if c.is_ascii_control() => literal.push_str(&format!("\\{:03}", c as u8)),
+            c => literal.push(c),
+        }
+    }
+    literal.push('"');
+    literal
+}
+
+impl Hyprland {
+    pub(super) fn new(socket: PathBuf) -> Self {
+        Self { socket }
+    }
+
+    fn request(&self, command: &str) -> Result<Vec<u8>> {
+        let mut stream = UnixStream::connect(&self.socket).map_err(ipc_error)?;
+        let timeout = Some(Duration::from_secs(3));
+        stream.set_read_timeout(timeout).map_err(ipc_error)?;
+        stream.set_write_timeout(timeout).map_err(ipc_error)?;
+        stream.write_all(command.as_bytes()).map_err(ipc_error)?;
+        let mut reply = Vec::new();
+        stream
+            .take(MAX_REPLY + 1)
+            .read_to_end(&mut reply)
+            .map_err(ipc_error)?;
+        if reply.len() as u64 > MAX_REPLY {
+            return Err(ipc_error("Reply exceeds the size limit"));
+        }
+        Ok(reply)
+    }
+
+    fn query<T: DeserializeOwned>(&self, command: &str) -> Result<T> {
+        serde_json::from_slice(&self.request(command)?).map_err(ipc_error)
+    }
+
+    fn dispatch(&self, lua: &str, legacy: &str) -> Result<()> {
+        let reply = self.request(&format!("/eval return hl.dispatch({lua})"))?;
+        let reply = String::from_utf8_lossy(&reply);
+        let result = match reply.trim() {
+            "unknown request" | "eval is only supported with the lua config manager" => {
+                self.request(&format!("/dispatch {legacy}"))?
+            }
+            "ok" => return Ok(()),
+            error => return Err(ipc_error(error)),
+        };
+        let result = String::from_utf8_lossy(&result);
+        if result.trim() == "ok" {
+            Ok(())
+        } else {
+            Err(ipc_error(result.trim()))
+        }
+    }
+
+    fn workspace_selector(&self, id: WorkspaceId) -> Result<String> {
+        let workspaces: Vec<HyprWorkspace> = self.query("j/workspaces")?;
+        let workspace = workspaces
+            .into_iter()
+            .find(|workspace| workspace.id as u64 == id.0)
+            .ok_or_else(|| ipc_error("This workspace no longer exists"))?;
+        if (-99..=-2).contains(&workspace.id) {
+            return Err(unsupported("changing special workspaces"));
+        }
+        if workspace.id > 0 {
+            return Ok(workspace.id.to_string());
+        }
+        if workspace.name.contains(',') || workspace.name.chars().any(char::is_control) {
+            return Err(ipc_error("The workspace name cannot be used as a selector"));
+        }
+        Ok(format!("name:{}", workspace.name))
+    }
+
+    async fn publish(&self, handler: &EventHandler, workspaces: bool, windows: bool) -> Result<()> {
+        let backend = self.clone();
+        let (workspaces, windows) = gio::spawn_blocking(move || {
+            Ok::<_, Error>((
+                workspaces.then(|| backend.workspaces()).transpose()?,
+                windows.then(|| backend.windows()).transpose()?,
+            ))
+        })
+        .await
+        .map_err(|_| ipc_error("State worker failed"))??;
+        if let Some(workspaces) = workspaces {
+            handler(Event::Workspaces(workspaces));
+        }
+        if let Some(windows) = windows {
+            handler(Event::Windows(windows));
+        }
+        Ok(())
+    }
+}
+
+impl Compositor for Hyprland {
+    fn workspaces(&self) -> Result<Vec<Workspace>> {
+        let workspaces: Vec<HyprWorkspace> = self.query("j/workspaces")?;
+        let monitors: Vec<Monitor> = self.query("j/monitors")?;
+        Ok(workspaces
+            .into_iter()
+            .filter(|workspace| !(-99..=-2).contains(&workspace.id))
+            .map(|workspace| Workspace {
+                id: WorkspaceId(workspace.id as u64),
+                idx: u64::try_from(workspace.id).unwrap_or(u64::MAX),
+                name: Some(workspace.name),
+                output: Some(workspace.monitor),
+                is_active: monitors
+                    .iter()
+                    .any(|m| m.active_workspace.id == workspace.id),
+                is_focused: monitors.iter().any(|m| {
+                    m.focused
+                        && m.special_workspace.id == 0
+                        && m.active_workspace.id == workspace.id
+                }),
+                is_urgent: false,
+                can_clear_name: false,
+            })
+            .collect())
+    }
+
+    fn windows(&self) -> Result<Vec<Window>> {
+        let clients: Vec<Client> = self.query("j/clients")?;
+        let active: serde_json::Value = self.query("j/activewindow")?;
+        let focused = active
+            .get("address")
+            .and_then(|address| window_id(address.as_str()?));
+        Ok(clients
+            .into_iter()
+            .filter(|client| client.mapped)
+            .filter_map(|client| {
+                let id = window_id(&client.address)?;
+                Some(Window {
+                    id,
+                    workspace_id: (!(-99..=-2).contains(&client.workspace.id))
+                        .then_some(WorkspaceId(client.workspace.id as u64)),
+                    app_id: (!client.class.is_empty()).then_some(client.class),
+                    title: Some(client.title),
+                    pid: u32::try_from(client.pid).ok().filter(|&pid| pid > 0),
+                    is_focused: Some(id) == focused,
+                    layout_position: None,
+                })
+            })
+            .collect())
+    }
+
+    fn outputs(&self) -> Result<BTreeMap<String, Output>> {
+        Err(unsupported("listing outputs"))
+    }
+
+    fn set_output(&self, _: &OsStr, _: OutputSetting, _: &OsStr) -> Result<()> {
+        Err(unsupported("changing output settings"))
+    }
+
+    fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
+        Err(unsupported("listing keyboard layouts"))
+    }
+
+    fn configuration(&self) -> Result<Configuration> {
+        Err(unsupported("reading the configuration"))
+    }
+
+    fn version(&self) -> Result<String> {
+        Ok(self.query::<Version>("j/version")?.version)
+    }
+
+    fn execute(&self, action: Action) -> Result<()> {
+        match action {
+            Action::FocusWorkspace(id) => {
+                let workspace = self.workspace_selector(id)?;
+                self.dispatch(
+                    &format!("hl.dsp.focus({{ workspace = {} }})", lua_string(&workspace)),
+                    &format!("workspace {workspace}"),
+                )
+            }
+            Action::PreviousWorkspace => {
+                self.dispatch(r#"hl.dsp.focus({ workspace = "m-1" })"#, "workspace m-1")
+            }
+            Action::NextWorkspace => {
+                self.dispatch(r#"hl.dsp.focus({ workspace = "m+1" })"#, "workspace m+1")
+            }
+            Action::FocusWindow(id) => self.dispatch(
+                &format!(r#"hl.dsp.focus({{ window = "address:0x{:x}" }})"#, id.0),
+                &format!("focuswindow address:0x{:x}", id.0),
+            ),
+            Action::CloseWindow(id) => self.dispatch(
+                &format!(
+                    r#"hl.dsp.window.close({{ window = "address:0x{:x}" }})"#,
+                    id.0
+                ),
+                &format!("closewindow address:0x{:x}", id.0),
+            ),
+            Action::MoveWindowToWorkspace(id, workspace) => {
+                let workspace = self.workspace_selector(workspace)?;
+                self.dispatch(
+                    &format!(r#"hl.dsp.window.move({{ workspace = {}, window = "address:0x{:x}", follow = false }})"#, lua_string(&workspace), id.0),
+                    &format!("movetoworkspacesilent {workspace},address:0x{:x}", id.0),
+                )
+            }
+            Action::SetWorkspaceName(id, Some(name))
+                if !name.trim().is_empty() && !name.chars().any(char::is_control) =>
+            {
+                let workspace = self.workspace_selector(id)?;
+                self.dispatch(
+                    &format!(
+                        "hl.dsp.workspace.rename({{ workspace = {}, name = {} }})",
+                        lua_string(&workspace),
+                        lua_string(&name)
+                    ),
+                    &format!("renameworkspace {} {name}", id.0 as i64),
+                )
+            }
+            _ => Err(unsupported("this action")),
+        }
+    }
+
+    fn events(&self, handler: EventHandler) -> EventFuture {
+        let backend = self.clone();
+        Box::pin(async move {
+            let client = gio::SocketClient::new();
+            client.set_enable_proxy(false);
+            let address =
+                gio::UnixSocketAddress::new(&backend.socket.with_file_name(".socket2.sock"));
+            let stream = client.connect_future(&address).await.map_err(ipc_error)?;
+            let input = stream.input_stream();
+            backend.publish(&handler, true, true).await?;
+            let mut pending = Vec::new();
+            loop {
+                let bytes = input
+                    .read_bytes_future(4096, glib::Priority::DEFAULT)
+                    .await
+                    .map_err(ipc_error)?;
+                if bytes.is_empty() {
+                    return Err(ipc_error("Event socket closed"));
+                }
+                pending.extend_from_slice(&bytes);
+                let mut consumed = 0;
+                let mut workspaces = false;
+                let mut windows = false;
+                for line in pending.split_inclusive(|&byte| byte == b'\n') {
+                    if !line.ends_with(b"\n") {
+                        break;
+                    }
+                    consumed += line.len();
+                    let Ok(line) = std::str::from_utf8(&line[..line.len() - 1]) else {
+                        continue;
+                    };
+                    let Some((event, value)) = line.split_once(">>") else {
+                        continue;
+                    };
+                    match event {
+                        "closewindow" => {
+                            if let Ok(id) = u64::from_str_radix(value, 16) {
+                                handler(Event::WindowClosed(WindowId(id)));
+                            }
+                            windows = true;
+                        }
+                        "openwindow" | "movewindowv2" | "windowtitlev2" | "activewindowv2" => {
+                            windows = true
+                        }
+                        "workspacev2" | "focusedmon" | "createworkspacev2"
+                        | "destroyworkspacev2" | "moveworkspacev2" | "renameworkspace"
+                        | "activespecial" | "monitoraddedv2" | "monitorremoved" => {
+                            workspaces = true;
+                            windows = true;
+                        }
+                        _ => {}
+                    }
+                }
+                pending.drain(..consumed);
+                if pending.len() > MAX_EVENT {
+                    return Err(ipc_error("Event exceeds the size limit"));
+                }
+                if workspaces || windows {
+                    backend.publish(&handler, workspaces, windows).await?;
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn reads_window_state_and_dispatches_by_address() {
+        let dir =
+            std::env::temp_dir().join(format!("palobar-hyprland-{}", glib::uuid_string_random()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join(".socket.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let backend = Hyprland::new(socket);
+        let server = std::thread::spawn(move || {
+            for (request, reply) in [
+                (
+                    "j/clients",
+                    r#"[{"address":"0xabc","workspace":{"id":-1337},"mapped":true,"class":"demo","title":"Demo","pid":42}]"#,
+                ),
+                ("j/activewindow", r#"{"address":"0xabc"}"#),
+                (
+                    "j/workspaces",
+                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"}]"#,
+                ),
+                (
+                    "j/monitors",
+                    r#"[{"focused":true,"activeWorkspace":{"id":-1337},"specialWorkspace":{"id":0}}]"#,
+                ),
+                (
+                    r#"/eval return hl.dispatch(hl.dsp.focus({ window = "address:0xabc" }))"#,
+                    "unknown request",
+                ),
+                ("/dispatch focuswindow address:0xabc", "ok"),
+                (
+                    "j/workspaces",
+                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"}]"#,
+                ),
+                (
+                    r#"/eval return hl.dispatch(hl.dsp.window.move({ workspace = "name:notes", window = "address:0xabc", follow = false }))"#,
+                    "ok",
+                ),
+                (
+                    r#"/eval return hl.dispatch(hl.dsp.window.close({ window = "address:0xabc" }))"#,
+                    "ok",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut bytes = vec![0; request.len()];
+                stream.read_exact(&mut bytes).unwrap();
+                assert_eq!(bytes, request.as_bytes());
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let windows = backend.windows().unwrap();
+        let workspaces = backend.workspaces().unwrap();
+        assert!(workspaces[0].is_focused);
+        assert!(windows[0].is_focused);
+        assert_eq!(windows[0].workspace_id, Some(workspaces[0].id));
+        backend.execute(Action::FocusWindow(windows[0].id)).unwrap();
+        backend
+            .execute(Action::MoveWindowToWorkspace(
+                windows[0].id,
+                workspaces[0].id,
+            ))
+            .unwrap();
+        backend.execute(Action::CloseWindow(windows[0].id)).unwrap();
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
