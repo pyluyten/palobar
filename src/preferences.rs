@@ -445,7 +445,7 @@ impl Page {
             Err(error) => {
                 eprintln!("[outputs] {error}");
                 self.cards
-                    .append(&label("Could not list Niri displays", "prefs-muted"));
+                    .append(&label("Could not list displays", "prefs-muted"));
             }
         }
     }
@@ -729,8 +729,8 @@ async fn preview(
     waited.map_err(|error| error.to_string())?;
     match process.has_exited().then(|| process.exit_status()) {
         Some(0 | 2) => Ok(()),
-        Some(4) => Err("Niri could not restore the previous display setting.".into()),
-        _ => Err("Niri rejected the requested display setting.".into()),
+        Some(4) => Err("The compositor could not restore the previous display setting.".into()),
+        _ => Err("The compositor rejected the requested display setting.".into()),
     }
 }
 

@@ -1,6 +1,7 @@
 use super::{
     Action, Compositor, Configuration, Error, Event, EventFuture, EventHandler, KeyboardLayouts,
-    Kind, Output, OutputSetting, Result, Window, WindowId, Workspace, WorkspaceId,
+    Kind, LogicalOutput, Output, OutputMode, OutputSetting, Result, Window, WindowId, Workspace,
+    WorkspaceId,
 };
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -18,6 +19,7 @@ const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 const RUN_COMMAND: u32 = 0;
 const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
+const GET_OUTPUTS: u32 = 3;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
 const GET_CONFIG: u32 = 9;
@@ -39,6 +41,72 @@ struct SwayWorkspace {
     visible: bool,
     focused: bool,
     urgent: bool,
+}
+
+#[derive(Deserialize)]
+struct SwayOutput {
+    name: String,
+    model: Option<String>,
+    active: bool,
+    scale: Option<f64>,
+    rect: Option<OutputRect>,
+    modes: Vec<SwayMode>,
+    current_mode: Option<SwayMode>,
+}
+
+#[derive(Deserialize)]
+struct OutputRect {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+struct SwayMode {
+    width: u32,
+    height: u32,
+    refresh: u32,
+}
+
+impl From<SwayOutput> for Output {
+    fn from(mut output: SwayOutput) -> Self {
+        let mut is_custom_mode = false;
+        let current_mode = output.current_mode.filter(|_| output.active).map(|mode| {
+            output
+                .modes
+                .iter()
+                .position(|item| *item == mode)
+                .unwrap_or_else(|| {
+                    is_custom_mode = true;
+                    output.modes.push(mode);
+                    output.modes.len() - 1
+                })
+        });
+        let logical = output
+            .rect
+            .zip(output.scale)
+            .filter(|(_, scale)| output.active && *scale > 0.0)
+            .map(|(rect, scale)| LogicalOutput {
+                width: rect.width,
+                height: rect.height,
+                scale,
+            });
+        Self {
+            name: output.name,
+            model: output.model,
+            modes: output
+                .modes
+                .into_iter()
+                .map(|mode| OutputMode {
+                    width: mode.width,
+                    height: mode.height,
+                    refresh_rate: mode.refresh,
+                })
+                .collect(),
+            current_mode,
+            is_custom_mode,
+            logical,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -379,11 +447,46 @@ impl Compositor for Sway {
     }
 
     fn outputs(&self) -> Result<BTreeMap<String, Output>> {
-        Err(unsupported("listing outputs"))
+        let outputs: Vec<SwayOutput> = self.request(GET_OUTPUTS, b"")?;
+        Ok(outputs
+            .into_iter()
+            .map(|output| (output.name.clone(), output.into()))
+            .collect())
     }
 
-    fn set_output(&self, _: &OsStr, _: OutputSetting, _: &OsStr) -> Result<()> {
-        Err(unsupported("changing output settings"))
+    fn set_output(&self, output: &OsStr, setting: OutputSetting, value: &OsStr) -> Result<()> {
+        let output = output
+            .to_str()
+            .filter(|name| *name != "*")
+            .and_then(|name| name_argument(name).ok())
+            .ok_or_else(|| Error::Request("Invalid Sway output name.".into()))?;
+        let value = value.to_str().unwrap_or_default();
+        let argument = match setting {
+            OutputSetting::Mode => {
+                let (dimensions, refresh) = value.split_once('@').unwrap_or((value, ""));
+                let valid_dimensions = dimensions.split_once('x').is_some_and(|(width, height)| {
+                    [width, height].into_iter().all(|part| {
+                        part.bytes().all(|byte| byte.is_ascii_digit())
+                            && part.parse::<u32>().is_ok_and(|value| value > 0)
+                    })
+                });
+                if !valid_dimensions || (!refresh.is_empty() && !valid_decimal(refresh)) {
+                    return Err(Error::Request("Invalid Sway output mode.".into()));
+                }
+                if refresh.is_empty() || refresh.parse::<f64>() == Ok(0.0) {
+                    format!("mode {dimensions}")
+                } else {
+                    format!("mode {dimensions}@{refresh}Hz")
+                }
+            }
+            OutputSetting::Scale => {
+                if !valid_decimal(value) || value.parse::<f64>() == Ok(0.0) {
+                    return Err(Error::Request("Invalid Sway output scale.".into()));
+                }
+                format!("scale {value}")
+            }
+        };
+        self.command(&format!("output {output} {argument}"))
     }
 
     fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
@@ -502,6 +605,13 @@ impl Compositor for Sway {
             }
         })
     }
+}
+
+fn valid_decimal(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        && value.parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 fn special_name(name: &str) -> bool {
