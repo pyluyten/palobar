@@ -252,6 +252,9 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     for field in std::iter::once(&os).chain(&hardware) {
         append_field(&summary, field, false);
     }
+    let compositor = crate::compositor::detected_kind()
+        .map_or_else(|| "Unknown".into(), |kind| kind.name().to_owned());
+    append_field(&summary, &("Compositor", Some(compositor)), false);
     let details = gtk::Button::with_mnemonic("System _Information");
     details.add_css_class("prefs-btn");
     row(&summary, true).append(&details);
@@ -274,7 +277,7 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
             windowing.clone(),
         );
         glib::spawn_future_local(async move {
-            let (graphics, niri, architecture) = gio::spawn_blocking(|| {
+            let (graphics, compositor_version, architecture) = gio::spawn_blocking(|| {
                 (
                     graphics(),
                     crate::compositor::version(),
@@ -299,7 +302,7 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
                 os,
                 ("OS Build", os_info("BUILD_ID")),
                 ("Architecture", architecture),
-                ("Niri Version", niri),
+                ("Compositor Version", compositor_version),
                 (
                     "Palobar Version",
                     Some(include_str!("../../VERSION").trim().to_owned()),

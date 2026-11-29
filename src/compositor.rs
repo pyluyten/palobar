@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
+use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -119,9 +120,60 @@ pub(crate) enum Action {
     SetOutputPower(bool),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    Niri,
+    Sway,
+}
+
+impl Kind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Niri => "Niri",
+            Self::Sway => "Sway",
+        }
+    }
+}
+
+fn socket(variable: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os(variable)?);
+    std::fs::metadata(&path)
+        .is_ok_and(|metadata| metadata.file_type().is_socket())
+        .then_some(path)
+}
+
+fn detect() -> Option<(Kind, PathBuf)> {
+    let niri = socket("NIRI_SOCKET");
+    let sway = socket("SWAYSOCK");
+    let sway_desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .is_some_and(|desktop| {
+            desktop.split(':').find_map(|name| {
+                if name.eq_ignore_ascii_case("sway") {
+                    Some(true)
+                } else if name.eq_ignore_ascii_case("niri") {
+                    Some(false)
+                } else {
+                    None
+                }
+            }) == Some(true)
+        });
+    match (niri, sway) {
+        (Some(_), Some(path)) if sway_desktop => Some((Kind::Sway, path)),
+        (Some(path), _) => Some((Kind::Niri, path)),
+        (None, Some(path)) => Some((Kind::Sway, path)),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn detected_kind() -> Option<Kind> {
+    detect().map(|(kind, _)| kind)
+}
+
 #[derive(Debug)]
 pub(crate) enum Error {
     Unavailable,
+    Unsupported(Kind),
     Request(String),
 }
 
@@ -131,6 +183,11 @@ impl fmt::Display for Error {
             Self::Unavailable => {
                 formatter.write_str("No supported compositor connection is available.")
             }
+            Self::Unsupported(kind) => write!(
+                formatter,
+                "{} is detected. Its backend is not available yet.",
+                kind.name()
+            ),
             Self::Request(message) => message.fmt(formatter),
         }
     }
@@ -155,8 +212,9 @@ pub(crate) trait Compositor: Send + Sync {
 }
 
 pub(crate) fn active() -> Result<Box<dyn Compositor>> {
-    match niri::Niri::detect() {
-        Some(backend) => Ok(Box::new(backend)),
+    match detect() {
+        Some((Kind::Niri, socket)) => Ok(Box::new(niri::Niri::new(socket))),
+        Some((kind @ Kind::Sway, _)) => Err(Error::Unsupported(kind)),
         None => Err(Error::Unavailable),
     }
 }
@@ -174,6 +232,9 @@ pub(crate) async fn query<T: Send + 'static>(
 }
 
 pub(crate) fn version() -> Option<String> {
+    if matches!(detected_kind(), Some(Kind::Sway)) {
+        return None;
+    }
     active()
         .and_then(|backend| backend.version())
         .ok()

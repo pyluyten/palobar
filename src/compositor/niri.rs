@@ -20,11 +20,8 @@ pub(crate) struct Niri {
 }
 
 impl Niri {
-    pub fn detect() -> Option<Self> {
-        let socket = std::env::var_os("NIRI_SOCKET").filter(|path| !path.is_empty())?;
-        Some(Self {
-            socket: socket.into(),
-        })
+    pub(super) fn new(socket: PathBuf) -> Self {
+        Self { socket }
     }
 
     fn request(&self, message: Value) -> Result<Value> {
@@ -353,7 +350,6 @@ impl Compositor for Niri {
             client.set_enable_proxy(false);
             let stream = client
                 .connect_future(&gio::UnixSocketAddress::new(&socket))
-                .await
                 .map_err(|error| Error::Request(error.to_string()))?;
             let output = stream.output_stream();
             let (_, _, error) = output

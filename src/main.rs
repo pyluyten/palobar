@@ -43,6 +43,7 @@ Commands
   get-active-popup       Print the active panel popup
   get-unread-count       Print the unread notification count
   get-bar-state          Print panel state as JSON
+  get-compositor         Print the detected compositor
   quit                   Stop the Rust session or panel
   version                Print the Palobar version";
 
@@ -134,6 +135,16 @@ fn main() -> ExitCode {
         Some("prefs") => preferences::run(),
         Some("lock") => lockscreen::run(),
         Some("request-lock") => lockscreen::request_lock(),
+        Some("get-compositor") => match compositor::detected_kind() {
+            Some(kind) => {
+                println!("{}", kind.name().to_ascii_lowercase());
+                ExitCode::SUCCESS
+            }
+            None => {
+                println!("unknown");
+                ExitCode::FAILURE
+            }
+        },
         Some("version") => {
             println!("{}", include_str!("../VERSION").trim());
             ExitCode::SUCCESS
