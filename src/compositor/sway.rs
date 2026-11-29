@@ -198,6 +198,13 @@ fn name_argument(name: &str) -> Result<String> {
     Ok(format!("\"{name}\""))
 }
 
+pub(super) fn cursor_command(theme: &str, size: u32) -> Result<String> {
+    let theme = name_argument(theme).map_err(|_| {
+        Error::Request("This cursor theme name cannot be sent safely to Sway.".into())
+    })?;
+    Ok(format!("seat seat0 xcursor_theme {theme} {size}"))
+}
+
 async fn read_bytes(input: &gio::InputStream, length: usize) -> Result<Vec<u8>> {
     let (bytes, read, error) = input
         .read_all_future(vec![0; length], glib::Priority::DEFAULT)
@@ -289,6 +296,10 @@ impl Sway {
 }
 
 impl Compositor for Sway {
+    fn set_cursor_theme(&self, theme: &str, size: u32) -> Result<()> {
+        self.command(&cursor_command(theme, size)?)
+    }
+
     fn workspaces(&self) -> Result<Vec<Workspace>> {
         let workspaces: Vec<SwayWorkspace> = self.request(GET_WORKSPACES, b"")?;
         Ok(workspaces

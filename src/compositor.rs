@@ -137,6 +137,10 @@ impl Kind {
     }
 }
 
+pub(crate) fn sway_cursor_command(theme: &str, size: u32) -> Result<String> {
+    sway::cursor_command(theme, size)
+}
+
 fn socket(variable: &str) -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os(variable)?);
     std::fs::metadata(&path)
@@ -206,6 +210,12 @@ type EventFuture = Pin<Box<dyn Future<Output = Result<()>>>>;
 pub(crate) trait Compositor: Send + Sync {
     fn supports_overview(&self) -> bool {
         false
+    }
+
+    fn set_cursor_theme(&self, _theme: &str, _size: u32) -> Result<()> {
+        Err(Error::Request(
+            "Live cursor settings are unavailable for this compositor.".into(),
+        ))
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>>;
