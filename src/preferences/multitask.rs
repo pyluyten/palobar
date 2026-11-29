@@ -1,45 +1,13 @@
 use super::{label, launch_text_editor};
+use crate::compositor;
 use crate::config::{read_config, update_config};
 use crate::dock::ALWAYS_VISIBLE_KEY;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use sourceview5::prelude::{BufferExt, ViewExt};
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-
-async fn load_preview() -> Result<(gio::File, String, bool), String> {
-    let process = gio::Subprocess::newv(
-        &[OsStr::new("niri"), OsStr::new("validate")],
-        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
-    )
-    .map_err(|error| format!("Could not run niri validate: {error}"))?;
-    let (log, _) = process
-        .communicate_utf8_future(None)
-        .await
-        .map_err(|error| format!("Could not validate the Niri configuration: {error}"))?;
-    let path = log
-        .as_deref()
-        .and_then(|log| {
-            log.lines().find_map(|line| {
-                let (_, path) = line.split_once("loaded config from \"")?;
-                path.strip_suffix('"').map(PathBuf::from)
-            })
-        })
-        .or_else(|| std::env::var_os("NIRI_CONFIG").map(PathBuf::from))
-        .unwrap_or_else(|| glib::user_config_dir().join("niri/config.kdl"));
-    let file = gio::File::for_path(path);
-    let (bytes, _) = file
-        .load_contents_future()
-        .await
-        .map_err(|error| format!("Could not read the Niri configuration: {error}"))?;
-    Ok((
-        file,
-        String::from_utf8_lossy(&bytes).into_owned(),
-        process.is_successful(),
-    ))
-}
 
 fn open_editor(window: &gtk::ApplicationWindow, file: &gio::File) {
     let context = WidgetExt::display(window).app_launch_context();
@@ -49,7 +17,7 @@ fn open_editor(window: &gtk::ApplicationWindow, file: &gio::File) {
             .modal(true)
             .destroy_with_parent(true)
             .buttons(gtk::ButtonsType::Close)
-            .text("Could not open the Niri configuration")
+            .text("Could not open the compositor configuration")
             .secondary_text(error)
             .build();
         dialog.connect_response(|dialog, _| dialog.destroy());
@@ -131,7 +99,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
     page.add_css_class("prefs-page-body");
     dock_setting(&page);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let title = label("Niri Configuration", "prefs-group-title");
+    let title = label("Compositor Configuration", "prefs-group-title");
     title.set_hexpand(true);
     header.append(&title);
     let edit = gtk::Button::with_label("Edit");
@@ -171,7 +139,6 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
         .collect();
     languages.set_search_path(&search_path);
     let buffer = sourceview5::Buffer::new(None);
-    buffer.set_language(languages.language("kdl").as_ref());
     let preview = sourceview5::View::with_buffer(&buffer);
     preview.set_show_line_numbers(true);
     preview.set_editable(false);
@@ -208,10 +175,12 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
         edit.set_sensitive(false);
         preview.set_tooltip_text(None);
         buffer.set_text("");
+        buffer.set_language(None::<&sourceview5::Language>);
         status.set_text("Loading configuration…");
         status.set_visible(true);
         let loading = loading.clone();
         let config = config.clone();
+        let languages = languages.clone();
         let (edit, preview, buffer, status) = (
             edit.downgrade(),
             preview.downgrade(),
@@ -219,7 +188,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
             status.downgrade(),
         );
         glib::spawn_future_local(async move {
-            let result = load_preview().await;
+            let result = compositor::query(|backend| backend.configuration()).await;
             loading.set(false);
             let (Some(edit), Some(preview), Some(buffer), Some(status)) = (
                 edit.upgrade(),
@@ -230,15 +199,19 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
                 return;
             };
             match result {
-                Ok((file, text, valid)) => {
-                    buffer.set_text(&text);
-                    status.set_text("Niri configuration validation failed.");
-                    status.set_visible(!valid);
-                    preview.set_tooltip_text(file.path().as_deref().and_then(Path::to_str));
-                    config.replace(Some(file));
-                    edit.set_sensitive(true);
+                Ok(document) => {
+                    let language = document
+                        .syntax
+                        .and_then(|syntax| languages.language(syntax));
+                    buffer.set_language(language.as_ref());
+                    buffer.set_text(&document.contents);
+                    status.set_text("Compositor configuration validation failed.");
+                    status.set_visible(document.valid == Some(false));
+                    preview.set_tooltip_text(document.path.as_deref().and_then(Path::to_str));
+                    edit.set_sensitive(document.path.is_some());
+                    config.replace(document.path.map(gio::File::for_path));
                 }
-                Err(error) => status.set_text(&error),
+                Err(error) => status.set_text(&error.to_string()),
             }
         });
     });

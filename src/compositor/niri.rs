@@ -2,7 +2,7 @@ use super::{
     Action, Compositor, Error, Event, EventFuture, EventHandler, Result, Window, WindowId,
     Workspace, WorkspaceId,
 };
-use super::{KeyboardLayouts, LogicalOutput, Output, OutputMode, OutputSetting};
+use super::{Configuration, KeyboardLayouts, LogicalOutput, Output, OutputMode, OutputSetting};
 use gtk::gio;
 use gtk::prelude::*;
 use serde::Deserialize;
@@ -302,6 +302,37 @@ impl Compositor for Niri {
         Ok(KeyboardLayouts {
             names: layouts.names,
             current_idx: layouts.current_idx,
+        })
+    }
+
+    fn configuration(&self) -> Result<Configuration> {
+        let result = Command::new("niri")
+            .arg("validate")
+            .output()
+            .map_err(|error| Error::Request(format!("Could not run niri validate: {error}")))?;
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let path = stdout
+            .lines()
+            .chain(stderr.lines())
+            .find_map(|line| {
+                let (_, path) = line.split_once("loaded config from \"")?;
+                path.strip_suffix('"').map(PathBuf::from)
+            })
+            .or_else(|| {
+                std::env::var_os("NIRI_CONFIG")
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| gtk::glib::user_config_dir().join("niri/config.kdl"));
+        let bytes = std::fs::read(&path).map_err(|error| {
+            Error::Request(format!("Could not read {}: {error}", path.display()))
+        })?;
+        Ok(Configuration {
+            contents: String::from_utf8_lossy(&bytes).into_owned(),
+            path: Some(path),
+            syntax: Some("kdl"),
+            valid: Some(result.status.success()),
         })
     }
 

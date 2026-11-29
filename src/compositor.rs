@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -92,6 +93,13 @@ pub(crate) struct KeyboardLayouts {
     pub current_idx: usize,
 }
 
+pub(crate) struct Configuration {
+    pub contents: String,
+    pub path: Option<PathBuf>,
+    pub syntax: Option<&'static str>,
+    pub valid: Option<bool>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     FocusWorkspace(WorkspaceId),
@@ -139,6 +147,7 @@ pub(crate) trait Compositor: Send + Sync {
     fn outputs(&self) -> Result<BTreeMap<String, Output>>;
     fn set_output(&self, output: &OsStr, setting: OutputSetting, value: &OsStr) -> Result<()>;
     fn keyboard_layouts(&self) -> Result<KeyboardLayouts>;
+    fn configuration(&self) -> Result<Configuration>;
     fn version(&self) -> Result<String>;
     fn execute(&self, action: Action) -> Result<()>;
     fn events(&self, handler: EventHandler) -> EventFuture;
