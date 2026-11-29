@@ -21,6 +21,7 @@ const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
 const GET_VERSION: u32 = 7;
 const GET_CONFIG: u32 = 9;
+const GET_INPUTS: u32 = 100;
 const WORKSPACE_EVENT: u32 = 1 << 31;
 const WINDOW_EVENT: u32 = WORKSPACE_EVENT | 3;
 
@@ -38,6 +39,16 @@ struct SwayWorkspace {
     visible: bool,
     focused: bool,
     urgent: bool,
+}
+
+#[derive(Deserialize)]
+struct SwayInput {
+    identifier: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    xkb_layout_names: Vec<String>,
+    xkb_active_layout_index: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +260,49 @@ impl Sway {
         decode(&payload)
     }
 
+    fn keyboards(&self) -> Result<Vec<SwayInput>> {
+        let mut inputs: Vec<SwayInput> = self.request(GET_INPUTS, b"")?;
+        inputs.retain(|input| input.kind == "keyboard" && !input.xkb_layout_names.is_empty());
+        // Use the most complete layout list, with a stable tie-breaker across queries.
+        inputs.sort_unstable_by(|a, b| {
+            b.xkb_layout_names
+                .len()
+                .cmp(&a.xkb_layout_names.len())
+                .then_with(|| a.identifier.cmp(&b.identifier))
+        });
+        Ok(inputs)
+    }
+
+    fn switch_keyboard_layout(&self, index: usize) -> Result<()> {
+        let keyboards = self.keyboards()?;
+        let reference = keyboards
+            .first()
+            .ok_or_else(|| Error::Request("Sway did not report any keyboard layouts.".into()))?;
+        let name = reference
+            .xkb_layout_names
+            .get(index)
+            .ok_or_else(|| Error::Request("This keyboard layout is no longer available.".into()))?;
+        let mut commands = Vec::new();
+        for keyboard in &keyboards {
+            let target = if keyboard.xkb_layout_names == reference.xkb_layout_names {
+                Some(index)
+            } else {
+                keyboard
+                    .xkb_layout_names
+                    .iter()
+                    .position(|layout| layout == name)
+            };
+            if let Some(target) = target {
+                let identifier = name_argument(&keyboard.identifier).map_err(|_| {
+                    Error::Request("This keyboard identifier cannot be sent safely to Sway.".into())
+                })?;
+                commands.push(format!("input {identifier} xkb_switch_layout {target}"));
+            }
+        }
+        commands.dedup();
+        self.command(&commands.join("; "))
+    }
+
     fn workspace_name(&self, id: WorkspaceId) -> Result<String> {
         let workspaces: Vec<SwayWorkspace> = self.request(GET_WORKSPACES, b"")?;
         workspaces
@@ -333,7 +387,16 @@ impl Compositor for Sway {
     }
 
     fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
-        Err(unsupported("listing keyboard layouts"))
+        Ok(self.keyboards()?.into_iter().next().map_or(
+            KeyboardLayouts {
+                names: Vec::new(),
+                current_idx: 0,
+            },
+            |keyboard| KeyboardLayouts {
+                names: keyboard.xkb_layout_names,
+                current_idx: keyboard.xkb_active_layout_index.unwrap_or(usize::MAX),
+            },
+        ))
     }
 
     fn configuration(&self) -> Result<Configuration> {
@@ -370,6 +433,7 @@ impl Compositor for Sway {
                 id.0,
                 self.workspace_argument(workspace)?
             )),
+            Action::SwitchKeyboardLayout(index) => self.switch_keyboard_layout(index),
             Action::PreviousWorkspace => self.command("workspace prev"),
             Action::NextWorkspace => self.command("workspace next"),
             Action::SetWorkspaceName(id, Some(name)) => {

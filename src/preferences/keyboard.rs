@@ -184,7 +184,7 @@ fn render_layouts(
         }
         Err(error) => {
             row(group, true).append(&label(
-                &format!("Could not load Niri keyboard layouts. {error}"),
+                &format!("Could not load keyboard layouts. {error}"),
                 "prefs-muted",
             ));
             return;
