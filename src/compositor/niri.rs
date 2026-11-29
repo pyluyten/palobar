@@ -251,6 +251,10 @@ fn decode<T: serde::de::DeserializeOwned>(mut reply: Value, key: &str) -> Result
 }
 
 impl Compositor for Niri {
+    fn supports_overview(&self) -> bool {
+        true
+    }
+
     fn workspaces(&self) -> Result<Vec<Workspace>> {
         let workspaces: Vec<NiriWorkspace> =
             decode(self.request(json!("Workspaces"))?, "Workspaces")?;

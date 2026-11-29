@@ -1,6 +1,6 @@
 use super::{
     Action, Compositor, Configuration, Error, Event, EventFuture, EventHandler, KeyboardLayouts,
-    Kind, Output, OutputSetting, Result, Window, Workspace, WorkspaceId,
+    Kind, Output, OutputSetting, Result, Window, WindowId, Workspace, WorkspaceId,
 };
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -14,11 +14,13 @@ use std::time::Duration;
 
 const MAGIC: &[u8; 6] = b"i3-ipc";
 const HEADER_LEN: usize = 14;
-const MAX_PAYLOAD: usize = 1024 * 1024;
+const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 const RUN_COMMAND: u32 = 0;
 const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
+const GET_TREE: u32 = 4;
 const WORKSPACE_EVENT: u32 = 1 << 31;
+const WINDOW_EVENT: u32 = WORKSPACE_EVENT | 3;
 
 #[derive(Clone)]
 pub(super) struct Sway {
@@ -34,6 +36,71 @@ struct SwayWorkspace {
     visible: bool,
     focused: bool,
     urgent: bool,
+}
+
+#[derive(Deserialize)]
+struct TreeNode {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: String,
+    name: Option<String>,
+    app_id: Option<String>,
+    pid: Option<u32>,
+    window: Option<u32>,
+    window_properties: Option<X11Properties>,
+    #[serde(default)]
+    focused: bool,
+    #[serde(default)]
+    nodes: Vec<TreeNode>,
+    #[serde(default)]
+    floating_nodes: Vec<TreeNode>,
+}
+
+#[derive(Deserialize)]
+struct X11Properties {
+    class: Option<String>,
+    instance: Option<String>,
+}
+
+impl TreeNode {
+    fn collect_windows(self, workspace: Option<WorkspaceId>, windows: &mut Vec<Window>) {
+        let workspace = if self.kind == "workspace" {
+            (self.name.as_deref() != Some("__i3_scratch")).then_some(WorkspaceId(self.id))
+        } else {
+            workspace
+        };
+        if matches!(self.kind.as_str(), "con" | "floating_con")
+            && (self.pid.is_some() || self.app_id.is_some() || self.window.is_some())
+        {
+            let app_id = self.app_id.filter(|id| !id.is_empty()).or_else(|| {
+                self.window_properties
+                    .and_then(|properties| properties.class.or(properties.instance))
+            });
+            windows.push(Window {
+                id: WindowId(self.id),
+                workspace_id: workspace,
+                app_id,
+                title: self.name,
+                pid: self.pid.filter(|&pid| pid > 0),
+                is_focused: self.focused,
+                layout_position: None,
+            });
+        }
+        for child in self.nodes.into_iter().chain(self.floating_nodes) {
+            child.collect_windows(workspace, windows);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WindowUpdate {
+    change: String,
+    container: ContainerId,
+}
+
+#[derive(Deserialize)]
+struct ContainerId {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +223,16 @@ impl Sway {
             .ok_or_else(|| Error::Request("This Sway workspace no longer exists.".into()))
     }
 
+    fn workspace_argument(&self, id: WorkspaceId) -> Result<String> {
+        let name = self.workspace_name(id)?;
+        if special_name(&name) {
+            return Err(Error::Request(
+                "Sway treats this workspace name as a navigation command.".into(),
+            ));
+        }
+        name_argument(&name)
+    }
+
     fn command(&self, command: &str) -> Result<()> {
         let replies: Vec<Reply> = self.request(RUN_COMMAND, command.as_bytes())?;
         if replies.is_empty() {
@@ -170,6 +247,15 @@ impl Sway {
             .await
             .map_err(|_| ipc_error("Workspace worker failed"))??;
         handler(Event::Workspaces(workspaces));
+        Ok(())
+    }
+
+    async fn publish_windows(&self, handler: &EventHandler) -> Result<()> {
+        let backend = self.clone();
+        let windows = gio::spawn_blocking(move || backend.windows())
+            .await
+            .map_err(|_| ipc_error("Window worker failed"))??;
+        handler(Event::Windows(windows));
         Ok(())
     }
 }
@@ -193,7 +279,10 @@ impl Compositor for Sway {
     }
 
     fn windows(&self) -> Result<Vec<Window>> {
-        Err(unsupported("listing windows"))
+        let root: TreeNode = self.request(GET_TREE, b"")?;
+        let mut windows = Vec::new();
+        root.collect_windows(None, &mut windows);
+        Ok(windows)
     }
 
     fn outputs(&self) -> Result<BTreeMap<String, Output>> {
@@ -218,18 +307,17 @@ impl Compositor for Sway {
 
     fn execute(&self, action: Action) -> Result<()> {
         match action {
-            Action::FocusWorkspace(id) => {
-                let name = self.workspace_name(id)?;
-                if special_name(&name) {
-                    return Err(Error::Request(
-                        "Sway treats this workspace name as a navigation command.".into(),
-                    ));
-                }
-                self.command(&format!(
-                    "workspace --no-auto-back-and-forth {}",
-                    name_argument(&name)?
-                ))
-            }
+            Action::FocusWorkspace(id) => self.command(&format!(
+                "workspace --no-auto-back-and-forth {}",
+                self.workspace_argument(id)?
+            )),
+            Action::FocusWindow(id) => self.command(&format!("[con_id={}] focus", id.0)),
+            Action::CloseWindow(id) => self.command(&format!("[con_id={}] kill", id.0)),
+            Action::MoveWindowToWorkspace(id, workspace) => self.command(&format!(
+                "[con_id={}] move container to workspace {}",
+                id.0,
+                self.workspace_argument(workspace)?
+            )),
             Action::PreviousWorkspace => self.command("workspace prev"),
             Action::NextWorkspace => self.command("workspace next"),
             Action::SetWorkspaceName(id, Some(name)) => {
@@ -262,7 +350,7 @@ impl Compositor for Sway {
             let output = stream.output_stream();
             let (_, _, error) = output
                 .write_all_future(
-                    frame(SUBSCRIBE, br#"["workspace"]"#),
+                    frame(SUBSCRIBE, br#"["workspace","window"]"#),
                     glib::Priority::DEFAULT,
                 )
                 .await
@@ -277,10 +365,23 @@ impl Compositor for Sway {
             }
             decode::<Reply>(&response)?.check()?;
             backend.publish_workspaces(&handler).await?;
+            backend.publish_windows(&handler).await?;
             loop {
-                let (kind, _) = read_frame(&input).await?;
-                if kind == WORKSPACE_EVENT {
-                    backend.publish_workspaces(&handler).await?;
+                let (kind, payload) = read_frame(&input).await?;
+                match kind {
+                    WORKSPACE_EVENT => {
+                        backend.publish_workspaces(&handler).await?;
+                        backend.publish_windows(&handler).await?;
+                    }
+                    WINDOW_EVENT => {
+                        if let Ok(update) = decode::<WindowUpdate>(&payload) {
+                            if update.change == "close" {
+                                handler(Event::WindowClosed(WindowId(update.container.id)));
+                            }
+                        }
+                        backend.publish_windows(&handler).await?;
+                    }
+                    _ => {}
                 }
             }
         })

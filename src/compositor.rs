@@ -204,6 +204,10 @@ type EventHandler = Rc<dyn Fn(Event)>;
 type EventFuture = Pin<Box<dyn Future<Output = Result<()>>>>;
 
 pub(crate) trait Compositor: Send + Sync {
+    fn supports_overview(&self) -> bool {
+        false
+    }
+
     fn workspaces(&self) -> Result<Vec<Workspace>>;
     fn windows(&self) -> Result<Vec<Window>>;
     fn outputs(&self) -> Result<BTreeMap<String, Output>>;

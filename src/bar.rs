@@ -381,7 +381,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         clipboard::start_watcher(app);
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
-        if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
+        if compositor::active().is_ok_and(|backend| backend.supports_overview()) {
             overview::install(app, &display);
         }
         let provider = style_provider();

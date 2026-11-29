@@ -333,8 +333,15 @@ fn append_app(
         };
         if let Some(id) = id {
             run_action(&window, true, move || {
-                compositor::execute(Action::CloseOverview).map_err(|error| error.to_string())?;
-                compositor::execute(Action::FocusWindow(id)).map_err(|error| error.to_string())
+                let backend = compositor::active().map_err(|error| error.to_string())?;
+                if backend.supports_overview() {
+                    backend
+                        .execute(Action::CloseOverview)
+                        .map_err(|error| error.to_string())?;
+                }
+                backend
+                    .execute(Action::FocusWindow(id))
+                    .map_err(|error| error.to_string())
             });
         } else if let Some(app) = &app {
             launch(app, &window, false);
