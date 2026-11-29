@@ -240,14 +240,14 @@ pub(crate) async fn query<T: Send + 'static>(
 }
 
 pub(crate) fn version() -> Option<String> {
-    if matches!(detected_kind(), Some(Kind::Sway)) {
-        return None;
-    }
     active()
         .and_then(|backend| backend.version())
         .ok()
         .filter(|version| !version.is_empty())
-        .or_else(niri::installed_version)
+        .or_else(|| match detected_kind() {
+            Some(Kind::Sway) => None,
+            _ => niri::installed_version(),
+        })
 }
 
 pub(crate) fn dispatch(action: Action) {

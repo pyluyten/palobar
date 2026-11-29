@@ -19,6 +19,8 @@ const RUN_COMMAND: u32 = 0;
 const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
+const GET_VERSION: u32 = 7;
+const GET_CONFIG: u32 = 9;
 const WORKSPACE_EVENT: u32 = 1 << 31;
 const WINDOW_EVENT: u32 = WORKSPACE_EVENT | 3;
 
@@ -36,6 +38,32 @@ struct SwayWorkspace {
     visible: bool,
     focused: bool,
     urgent: bool,
+}
+
+#[derive(Deserialize)]
+struct SwayVersion {
+    human_readable: String,
+    loaded_config_file_name: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct SwayConfig {
+    config: String,
+}
+
+fn default_config_path() -> Option<PathBuf> {
+    let home = glib::home_dir();
+    let config_home = glib::user_config_dir();
+    [
+        home.join(".sway/config"),
+        config_home.join("sway/config"),
+        home.join(".i3/config"),
+        config_home.join("i3/config"),
+        PathBuf::from("/etc/sway/config"),
+        PathBuf::from("/etc/i3/config"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
 #[derive(Deserialize)]
@@ -298,11 +326,24 @@ impl Compositor for Sway {
     }
 
     fn configuration(&self) -> Result<Configuration> {
-        Err(unsupported("reading the configuration"))
+        let config: SwayConfig = self.request(GET_CONFIG, b"")?;
+        let path = self
+            .request::<SwayVersion>(GET_VERSION, b"")
+            .ok()
+            .and_then(|version| version.loaded_config_file_name)
+            .filter(|path| !path.as_os_str().is_empty())
+            .or_else(default_config_path);
+        Ok(Configuration {
+            contents: config.config,
+            path,
+            syntax: None,
+            valid: None,
+        })
     }
 
     fn version(&self) -> Result<String> {
-        Err(unsupported("reading the version"))
+        let version: SwayVersion = self.request(GET_VERSION, b"")?;
+        Ok(version.human_readable)
     }
 
     fn execute(&self, action: Action) -> Result<()> {
