@@ -303,12 +303,49 @@ async fn read_frame(input: &gio::InputStream) -> Result<(u32, Vec<u8>)> {
     Ok((kind, read_bytes(input, length).await?))
 }
 
+fn read_reply<T: DeserializeOwned>(
+    stream: &mut UnixStream,
+    kind: u32,
+    allow_disconnect: bool,
+) -> Result<Option<T>> {
+    let mut bytes = [0; HEADER_LEN];
+    let start = if allow_disconnect {
+        match stream.read(&mut bytes[..1]) {
+            Ok(0) => return Ok(None),
+            Ok(_) => 1,
+            Err(error) => return Err(ipc_error(error)),
+        }
+    } else {
+        0
+    };
+    stream.read_exact(&mut bytes[start..]).map_err(ipc_error)?;
+    let (reply_kind, length) = header(&bytes)?;
+    if reply_kind != kind {
+        return Err(ipc_error("Unexpected reply type"));
+    }
+    let mut payload = vec![0; length];
+    stream.read_exact(&mut payload).map_err(ipc_error)?;
+    decode(&payload).map(Some)
+}
+
+fn check_command_replies(replies: Vec<Reply>) -> Result<()> {
+    if replies.is_empty() {
+        return Err(ipc_error("Missing command result"));
+    }
+    replies.into_iter().try_for_each(Reply::check)
+}
+
 impl Sway {
     pub(super) fn new(socket: PathBuf) -> Self {
         Self { socket }
     }
 
     fn request<T: DeserializeOwned>(&self, kind: u32, payload: &[u8]) -> Result<T> {
+        let mut stream = self.send(kind, payload)?;
+        read_reply(&mut stream, kind, false)?.ok_or_else(|| ipc_error("Missing reply"))
+    }
+
+    fn send(&self, kind: u32, payload: &[u8]) -> Result<UnixStream> {
         let mut stream = UnixStream::connect(&self.socket).map_err(ipc_error)?;
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
@@ -317,15 +354,16 @@ impl Sway {
             .set_write_timeout(Some(Duration::from_secs(3)))
             .map_err(ipc_error)?;
         stream.write_all(&frame(kind, payload)).map_err(ipc_error)?;
-        let mut bytes = [0; HEADER_LEN];
-        stream.read_exact(&mut bytes).map_err(ipc_error)?;
-        let (reply_kind, length) = header(&bytes)?;
-        if reply_kind != kind {
-            return Err(ipc_error("Unexpected reply type"));
+        Ok(stream)
+    }
+
+    fn log_out(&self) -> Result<()> {
+        let mut stream = self.send(RUN_COMMAND, b"exit")?;
+        // Sway can close IPC as it exits, before sending a command reply.
+        if let Some(replies) = read_reply::<Vec<Reply>>(&mut stream, RUN_COMMAND, true)? {
+            check_command_replies(replies)?;
         }
-        let mut payload = vec![0; length];
-        stream.read_exact(&mut payload).map_err(ipc_error)?;
-        decode(&payload)
+        Ok(())
     }
 
     fn keyboards(&self) -> Result<Vec<SwayInput>> {
@@ -392,10 +430,7 @@ impl Sway {
 
     fn command(&self, command: &str) -> Result<()> {
         let replies: Vec<Reply> = self.request(RUN_COMMAND, command.as_bytes())?;
-        if replies.is_empty() {
-            return Err(ipc_error("Missing command result"));
-        }
-        replies.into_iter().try_for_each(Reply::check)
+        check_command_replies(replies)
     }
 
     async fn publish_workspaces(&self, handler: &EventHandler) -> Result<()> {
@@ -525,6 +560,9 @@ impl Compositor for Sway {
 
     fn execute(&self, action: Action) -> Result<()> {
         match action {
+            Action::LogOut => self.log_out(),
+            Action::SetOutputPower(true) => self.command("output * power on"),
+            Action::SetOutputPower(false) => self.command("output * power off"),
             Action::FocusWorkspace(id) => self.command(&format!(
                 "workspace --no-auto-back-and-forth {}",
                 self.workspace_argument(id)?
