@@ -2,13 +2,17 @@ use super::{
     Action, Compositor, Error, Event, EventFuture, EventHandler, Result, Window, WindowId,
     Workspace, WorkspaceId,
 };
+use super::{KeyboardLayouts, LogicalOutput, Output, OutputMode, OutputSetting};
 use gtk::gio;
 use gtk::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub(crate) struct Niri {
@@ -147,6 +151,72 @@ impl From<NiriEvent> for Event {
     }
 }
 
+#[derive(Deserialize)]
+struct NiriOutput {
+    name: String,
+    model: Option<String>,
+    modes: Vec<NiriMode>,
+    current_mode: Option<usize>,
+    #[serde(default)]
+    is_custom_mode: bool,
+    logical: Option<NiriLogical>,
+}
+
+#[derive(Deserialize)]
+struct NiriMode {
+    width: u32,
+    height: u32,
+    refresh_rate: u32,
+}
+
+#[derive(Deserialize)]
+struct NiriLogical {
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+impl From<NiriOutput> for Output {
+    fn from(output: NiriOutput) -> Self {
+        Self {
+            name: output.name,
+            model: output.model,
+            modes: output
+                .modes
+                .into_iter()
+                .map(|mode| OutputMode {
+                    width: mode.width,
+                    height: mode.height,
+                    refresh_rate: mode.refresh_rate,
+                })
+                .collect(),
+            current_mode: output.current_mode,
+            is_custom_mode: output.is_custom_mode,
+            logical: output.logical.map(|logical| LogicalOutput {
+                width: logical.width,
+                height: logical.height,
+                scale: logical.scale,
+            }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NiriLayouts {
+    names: Vec<String>,
+    current_idx: usize,
+}
+
+pub(super) fn installed_version() -> Option<String> {
+    let output = Command::new("niri").arg("--version").output().ok()?;
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    if output.status.success() && !text.is_empty() {
+        Some(text.strip_prefix("niri ").unwrap_or(text).to_owned())
+    } else {
+        None
+    }
+}
+
 fn action_request(action: Action) -> Value {
     let action = match action {
         Action::FocusWorkspace(id) => json!({"FocusWorkspace": {"reference": {"Id": id.0}}}),
@@ -154,6 +224,12 @@ fn action_request(action: Action) -> Value {
         Action::NextWorkspace => json!({"FocusWorkspaceDown": {}}),
         Action::FocusColumnLeft => json!({"FocusColumnLeft": {}}),
         Action::FocusColumnRight => json!({"FocusColumnRight": {}}),
+        Action::SwitchKeyboardLayout(index) => {
+            json!({"SwitchLayout": {"layout": {"Index": index}}})
+        }
+        Action::ShowShortcutOverlay => json!({"ShowHotkeyOverlay": {}}),
+        Action::OpenScreenshot => json!({"Screenshot": {"show_pointer": true}}),
+        Action::LogOut => json!({"Quit": {"skip_confirmation": true}}),
         Action::CloseOverview => json!({"CloseOverview": {}}),
         Action::FocusWindow(id) => json!({"FocusWindow": {"id": id.0}}),
         Action::CloseWindow(id) => json!({"CloseWindow": {"id": id.0}}),
@@ -184,6 +260,53 @@ impl Compositor for Niri {
     fn windows(&self) -> Result<Vec<Window>> {
         let windows: Vec<NiriWindow> = decode(self.request(json!("Windows"))?, "Windows")?;
         Ok(windows.into_iter().map(Into::into).collect())
+    }
+
+    fn outputs(&self) -> Result<BTreeMap<String, Output>> {
+        let outputs: BTreeMap<String, NiriOutput> =
+            decode(self.request(json!("Outputs"))?, "Outputs")?;
+        Ok(outputs
+            .into_iter()
+            .map(|(name, output)| (name, output.into()))
+            .collect())
+    }
+
+    fn set_output(&self, output: &OsStr, setting: OutputSetting, value: &OsStr) -> Result<()> {
+        let setting = match setting {
+            OutputSetting::Mode => "mode",
+            OutputSetting::Scale => "scale",
+        };
+        let status = Command::new("niri")
+            .args([
+                OsStr::new("msg"),
+                OsStr::new("output"),
+                output,
+                OsStr::new(setting),
+                value,
+            ])
+            .stdout(Stdio::null())
+            .status()
+            .map_err(|error| Error::Request(error.to_string()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Error::Request(format!(
+                "Niri rejected the output change ({status})."
+            )))
+        }
+    }
+
+    fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
+        let layouts: NiriLayouts =
+            decode(self.request(json!("KeyboardLayouts"))?, "KeyboardLayouts")?;
+        Ok(KeyboardLayouts {
+            names: layouts.names,
+            current_idx: layouts.current_idx,
+        })
+    }
+
+    fn version(&self) -> Result<String> {
+        decode(self.request(json!("Version"))?, "Version")
     }
 
     fn execute(&self, action: Action) -> Result<()> {
@@ -255,6 +378,16 @@ mod tests {
                     "\"workspace_id\":7,\"layout\":{\"pos_in_scrolling_layout\":[2,3]}}]}}\n",
                 )),
                 (json!({"Action": {"FocusWindow": {"id": 9}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!("Outputs"), concat!(
+                    r#"{"Ok":{"Outputs":{"DP-1":{"name":"DP-1","model":"Example","modes":[{"width":1920,"height":1080,"refresh_rate":60000}],"current_mode":0,"is_custom_mode":true,"logical":{"width":1280,"height":720,"scale":1.5}}}}}"#,
+                    "\n",
+                )),
+                (json!("KeyboardLayouts"), "{\"Ok\":{\"KeyboardLayouts\":{\"names\":[\"English\",\"French\"],\"current_idx\":1}}}\n"),
+                (json!("Version"), "{\"Ok\":{\"Version\":\"26.04\"}}\n"),
+                (json!({"Action": {"SwitchLayout": {"layout": {"Index": 0}}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!({"Action": {"ShowHotkeyOverlay": {}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!({"Action": {"Screenshot": {"show_pointer": true}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!({"Action": {"Quit": {"skip_confirmation": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!("EventStream"), concat!(
                     "{\"Ok\":\"Handled\"}\n",
                     "{\"WorkspacesChanged\":{\"workspaces\":[{\"id\":7,\"idx\":2,\"output\":\"DP-1\"}]}}\n",
@@ -275,6 +408,19 @@ mod tests {
         assert_eq!(windows[0].workspace_id, Some(WorkspaceId(7)));
         assert_eq!(windows[0].layout_position, Some((2, 3)));
         backend.execute(Action::FocusWindow(windows[0].id)).unwrap();
+
+        let outputs = backend.outputs().unwrap();
+        let output = &outputs["DP-1"];
+        assert_eq!(output.logical.as_ref().unwrap().scale, 1.5);
+        assert_eq!(output.modes[0].refresh_rate, 60000);
+        assert!(output.is_custom_mode);
+        let layouts = backend.keyboard_layouts().unwrap();
+        assert_eq!(layouts.names[layouts.current_idx], "French");
+        assert_eq!(backend.version().unwrap(), "26.04");
+        backend.execute(Action::SwitchKeyboardLayout(0)).unwrap();
+        backend.execute(Action::ShowShortcutOverlay).unwrap();
+        backend.execute(Action::OpenScreenshot).unwrap();
+        backend.execute(Action::LogOut).unwrap();
 
         let state = Rc::new(RefCell::new(State::default()));
         let received = state.clone();

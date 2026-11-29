@@ -21,26 +21,18 @@ mod sound;
 #[path = "preferences/system.rs"]
 mod system;
 
+use crate::compositor::{self, Output, OutputMode as Mode, OutputSetting as Setting};
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use serde::Deserialize;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
 const CONFIRM_SECONDS: i64 = 15;
 pub const PREVIEW_COMMAND: &str = "output-preview";
-
-#[derive(Deserialize)]
-struct Mode {
-    width: u32,
-    height: u32,
-    refresh_rate: u32,
-}
 
 impl Mode {
     fn argument(&self) -> String {
@@ -62,34 +54,10 @@ impl Mode {
     }
 }
 
-#[derive(Deserialize)]
-struct Logical {
-    width: u32,
-    height: u32,
-    scale: f64,
-}
-
-#[derive(Deserialize)]
-struct Output {
-    name: String,
-    model: Option<String>,
-    modes: Vec<Mode>,
-    current_mode: Option<usize>,
-    #[serde(default)]
-    is_custom_mode: bool,
-    logical: Option<Logical>,
-}
-
 impl Output {
     fn mode(&self) -> Option<&Mode> {
         self.modes.get(self.current_mode?)
     }
-}
-
-#[derive(Clone, Copy)]
-enum Setting {
-    Mode,
-    Scale,
 }
 
 impl Setting {
@@ -102,8 +70,9 @@ impl Setting {
 }
 
 async fn outputs() -> Result<BTreeMap<String, Output>, String> {
-    let result = crate::quick_settings::command(&["niri", "msg", "-j", "outputs"]).await?;
-    serde_json::from_str(&result).map_err(|error| error.to_string())
+    compositor::query(|backend| backend.outputs())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn percent(scale: f64) -> String {
@@ -722,23 +691,16 @@ pub fn run_preview(args: &[OsString]) -> glib::ExitCode {
     let [output, setting, value, previous] = args else {
         return glib::ExitCode::FAILURE;
     };
-    if !matches!(setting.to_str(), Some("mode" | "scale")) {
-        return glib::ExitCode::FAILURE;
-    }
+    let setting = match setting.to_str() {
+        Some("mode") => Setting::Mode,
+        Some("scale") => Setting::Scale,
+        _ => return glib::ExitCode::FAILURE,
+    };
     unsafe { libc::setpgid(0, 0) };
-    // Reserve stdout for the readiness protocol.
     let change = |value: &OsStr| {
-        Command::new("niri")
-            .args([
-                OsStr::new("msg"),
-                OsStr::new("output"),
-                output,
-                setting,
-                value,
-            ])
-            .stdout(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        compositor::active()
+            .and_then(|backend| backend.set_output(output, setting, value))
+            .is_ok()
     };
     if !change(value) {
         return if change(previous) {

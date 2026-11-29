@@ -3,6 +3,8 @@ mod niri;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -58,7 +60,39 @@ pub(crate) struct Window {
     pub layout_position: Option<(u64, u64)>,
 }
 
-#[derive(Debug)]
+pub(crate) struct OutputMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+}
+
+pub(crate) struct LogicalOutput {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+}
+
+pub(crate) struct Output {
+    pub name: String,
+    pub model: Option<String>,
+    pub modes: Vec<OutputMode>,
+    pub current_mode: Option<usize>,
+    pub is_custom_mode: bool,
+    pub logical: Option<LogicalOutput>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OutputSetting {
+    Mode,
+    Scale,
+}
+
+pub(crate) struct KeyboardLayouts {
+    pub names: Vec<String>,
+    pub current_idx: usize,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Action {
     FocusWorkspace(WorkspaceId),
     PreviousWorkspace,
@@ -70,6 +104,10 @@ pub(crate) enum Action {
     CloseWindow(WindowId),
     MoveWindowToWorkspace(WindowId, WorkspaceId),
     SetWorkspaceName(WorkspaceId, Option<String>),
+    SwitchKeyboardLayout(usize),
+    ShowShortcutOverlay,
+    OpenScreenshot,
+    LogOut,
 }
 
 #[derive(Debug)]
@@ -98,6 +136,10 @@ type EventFuture = Pin<Box<dyn Future<Output = Result<()>>>>;
 pub(crate) trait Compositor: Send + Sync {
     fn workspaces(&self) -> Result<Vec<Workspace>>;
     fn windows(&self) -> Result<Vec<Window>>;
+    fn outputs(&self) -> Result<BTreeMap<String, Output>>;
+    fn set_output(&self, output: &OsStr, setting: OutputSetting, value: &OsStr) -> Result<()>;
+    fn keyboard_layouts(&self) -> Result<KeyboardLayouts>;
+    fn version(&self) -> Result<String>;
     fn execute(&self, action: Action) -> Result<()>;
     fn events(&self, handler: EventHandler) -> EventFuture;
 }
@@ -111,6 +153,22 @@ pub(crate) fn active() -> Result<Box<dyn Compositor>> {
 
 pub(crate) fn execute(action: Action) -> Result<()> {
     active()?.execute(action)
+}
+
+pub(crate) async fn query<T: Send + 'static>(
+    operation: impl FnOnce(&dyn Compositor) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    gio::spawn_blocking(move || operation(active()?.as_ref()))
+        .await
+        .map_err(|_| Error::Request("Compositor worker failed.".into()))?
+}
+
+pub(crate) fn version() -> Option<String> {
+    active()
+        .and_then(|backend| backend.version())
+        .ok()
+        .filter(|version| !version.is_empty())
+        .or_else(niri::installed_version)
 }
 
 pub(crate) fn dispatch(action: Action) {

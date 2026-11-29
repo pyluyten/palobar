@@ -96,22 +96,6 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn niri_version() -> Option<String> {
-    if let Some(version) = command("niri", &["msg", "-j", "version"])
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|json| {
-            json["compositor"]
-                .as_str()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        })
-    {
-        return Some(version);
-    }
-    command("niri", &["--version"])
-        .map(|version| version.strip_prefix("niri ").unwrap_or(&version).to_owned())
-}
-
 fn graphics() -> Option<String> {
     let listing = command("lspci", &["-mm"]).unwrap_or_default();
     let mut names: BTreeSet<_> = listing
@@ -290,10 +274,15 @@ fn populate(page: &gtk::Box, window: &gtk::ApplicationWindow) {
             windowing.clone(),
         );
         glib::spawn_future_local(async move {
-            let (graphics, niri, architecture) =
-                gio::spawn_blocking(|| (graphics(), niri_version(), command("uname", &["-m"])))
-                    .await
-                    .unwrap_or_default();
+            let (graphics, niri, architecture) = gio::spawn_blocking(|| {
+                (
+                    graphics(),
+                    crate::compositor::version(),
+                    command("uname", &["-m"]),
+                )
+            })
+            .await
+            .unwrap_or_default();
             if let Some(button) = button.upgrade() {
                 button.set_sensitive(true);
             }
