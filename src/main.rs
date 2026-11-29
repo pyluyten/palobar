@@ -44,6 +44,8 @@ Commands
   get-unread-count       Print the unread notification count
   get-bar-state          Print panel state as JSON
   get-compositor         Print the detected compositor
+  window-prev            Focus the previous window across workspaces
+  window-next            Focus the next window across workspaces
   quit                   Stop the Rust session or panel
   version                Print the Palobar version";
 
@@ -105,6 +107,15 @@ fn main() -> ExitCode {
         .as_deref()
         .map(|arg| arg.to_str().unwrap_or_default())
     {
+        Some("window-prev" | "window-next") => {
+            match compositor::cycle_windows(mode == Some("window-next")) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("[palobar] Could not cycle windows: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("run-command") => run_command::run(),
         Some("run-panel") => bar::run(),
         Some("run-session") => bar::run_session(),

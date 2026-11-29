@@ -4,7 +4,7 @@ mod sway;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
 use std::future::Future;
@@ -223,12 +223,90 @@ pub(crate) fn active() -> Result<Box<dyn Compositor>> {
     match detect() {
         Some((Kind::Niri, socket)) => Ok(Box::new(niri::Niri::new(socket))),
         Some((Kind::Sway, socket)) => Ok(Box::new(sway::Sway::new(socket))),
+        None if std::path::Path::new("/.flatpak-info").is_file() => Err(Error::Request(
+            "The compositor IPC socket is unavailable inside Flatpak. Run Palobar from a terminal outside Flatpak or from a compositor key binding.".into(),
+        )),
         None => Err(Error::Unavailable),
     }
 }
 
 pub(crate) fn execute(action: Action) -> Result<()> {
     active()?.execute(action)
+}
+
+fn window_debug(message: fmt::Arguments<'_>) {
+    if std::env::var_os("PALOBAR_DEBUG_WINDOWS").is_some() {
+        eprintln!("[palobar windows] {message}");
+    }
+}
+
+fn trace_window_environment() {
+    if std::env::var_os("PALOBAR_DEBUG_WINDOWS").is_none() {
+        return;
+    }
+    window_debug(format_args!("Executable: {:?}", std::env::current_exe()));
+    for name in ["XDG_CURRENT_DESKTOP", "XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"] {
+        window_debug(format_args!("{name}={:?}", std::env::var_os(name)));
+    }
+    for name in ["SWAYSOCK", "I3SOCK", "NIRI_SOCKET"] {
+        let Some(path) = std::env::var_os(name) else {
+            window_debug(format_args!("{name} is unset"));
+            continue;
+        };
+        let status = match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_socket() => "Unix socket".into(),
+            Ok(_) => "Not a Unix socket".into(),
+            Err(error) => error.to_string(),
+        };
+        window_debug(format_args!("{name}={path:?}: {status}"));
+    }
+}
+
+pub(crate) fn cycle_windows(forward: bool) -> Result<()> {
+    trace_window_environment();
+    let backend = active()?;
+    if std::env::var_os("PALOBAR_DEBUG_WINDOWS").is_some() {
+        window_debug(format_args!("Selected compositor: {:?}", detected_kind()));
+    }
+    let mut windows = backend.windows()?;
+    window_debug(format_args!("Received {} windows", windows.len()));
+    windows.retain(|window| window.workspace_id.is_some());
+    if windows.is_empty() {
+        window_debug(format_args!("No windows assigned to a workspace"));
+        return Ok(());
+    }
+    let workspaces: HashMap<_, _> = backend
+        .workspaces()?
+        .into_iter()
+        .map(|workspace| (workspace.id, workspace.idx))
+        .collect();
+    // Keep the order independent of focus so repeated commands traverse the same cycle.
+    windows.sort_unstable_by_key(|window| {
+        let workspace = window.workspace_id.expect("window has a workspace");
+        (
+            workspaces.get(&workspace).copied().unwrap_or(u64::MAX),
+            workspace.0,
+            window.id.0,
+        )
+    });
+    let last = windows.len() - 1;
+    let target = match (windows.iter().position(|window| window.is_focused), forward) {
+        (None, true) => 0,
+        (None | Some(0), false) => last,
+        (Some(index), true) => (index + 1) % windows.len(),
+        (Some(index), false) => index - 1,
+    };
+    let window = &windows[target];
+    window_debug(format_args!(
+        "Target window {}, workspace {:?}, already focused: {}",
+        window.id.0, window.workspace_id, window.is_focused,
+    ));
+    if window.is_focused && windows.len() == 1 {
+        return Ok(());
+    }
+    backend.execute(Action::FocusWindow(window.id))?;
+    window_debug(format_args!("Compositor accepted the focus request"));
+    Ok(())
 }
 
 pub(crate) async fn query<T: Send + 'static>(
