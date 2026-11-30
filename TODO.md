@@ -1,7 +1,7 @@
 TODO
 ____
 
-## about top bar
+## about desktop
 
 * Top Panel
     - [x] notification tray
@@ -16,6 +16,8 @@ ____
     - [ ] vpn
     - [x] screenshot (region)
     - [x] bluetooth
+    - [ ] add a command to toggle panel?
+    - [ ] cpu ram applet
 * Launcher
     - [x] text entry
     - [x] dock
@@ -23,6 +25,9 @@ ____
     - [x] pages
 * [x] Command launcher
     - [x] command launcher history edition for V1 (text..)
+* [ ] animations ? = UI feedback
+    - [ ] hot corner
+    - [ ] launcher
 
 
 ## about settings
@@ -36,12 +41,12 @@ ____
 | bluetooth         | **todo**                                     |
 | screens           | ☑ *Done* for v1.                             |
 | sound             | ☑ *Done*.                                    |
-| energy            | todo                                         |
+| energy            | need to add power profile |
 | multi task        | ☑ Done, in a sense...                        |
 | appearance        | ☑ Done                                       |
-| notification      | todo                                         |
-| research          | could it be?                                 |
-| accounts          | todo , or not                                |
+| notification      | per app like gnome?                          |
+| research          | tracker? app data ? |
+| accounts          | todo, or not                                |
 | share             | todo                                         |
 | wellbeing         | todo                                         |
 | mouse             | ☑ Done for v1.                               |
@@ -67,8 +72,8 @@ More settings from "tweaks"
 | font             | todo. but quicksettings already provide 99%. |
 | rendering        | todo. but minor                              |
 | cursor           | ☑ Done (in mouse)                            |
-| icons            |                                              |
-| startup apps     | *Parse Niri? add to Niri ?*                  |
+| icons            | to be done in appearance                     |
+| startup apps     | *Parsing only?* *adding on top of?           |
 
 ## Meta
 
@@ -81,8 +86,7 @@ More settings from "tweaks"
   appimage proved feasible to solve the issue when ags/astal are not available.
   more testing need but "easy to install" may be solved
 
-
-- [ ] Plugins
+- [ ] Later - Plugins
   would be nice to be able to activate or not some applets
   drop some custom css
 
