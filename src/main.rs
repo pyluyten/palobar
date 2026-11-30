@@ -8,6 +8,7 @@ mod dock;
 mod history;
 mod launcher;
 mod lockscreen;
+mod monitoring;
 mod notifications;
 mod overview;
 mod panel_popup;

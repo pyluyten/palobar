@@ -129,6 +129,11 @@ fn style_provider() -> CssProvider {
         "window.panel-window { background: transparent; color: #f6f5f4; font-family: Cantarell, Inter, sans-serif; font-size: 13.5px; font-weight: 600; }\
          .panel { background-color: rgba(19, 19, 22, 0.92); min-height: 30px; padding: 2px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); }\
          .panel-button { background: transparent; border: none; border-radius: 999px; padding: 2px 10px; color: #f6f5f4; }\
+         .monitoring-button > button { background-color: #36363d; background-image: none; box-shadow: none; border: none; border-radius: 999px; padding: 2px 10px; color: #f6f5f4; }\
+         .monitoring-button > button:hover { background-color: #484851; }\
+         popover.monitoring-menu > contents, popover.monitoring-menu > arrow { background: #242429; color: #f6f5f4; border: 1px solid #494950; }\
+         popover.monitoring-menu button { background: #131316f2; color: #f6f5f4; }\
+         popover.monitoring-menu button:hover { background: #484851; }\
          .panel-button:hover { background-color: rgba(255,255,255,0.14); }\
          .panel-button.open { background-color: rgba(255,255,255,0.22); }\
          .panel-left, .panel-right { background: transparent; }\
@@ -152,7 +157,7 @@ fn build_bar(
     index: u32,
     notifications: Option<&notifications::Service>,
     tray: Option<&tray::Tray>,
-) {
+) -> crate::monitoring::View {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Palobar")
@@ -277,6 +282,7 @@ fn build_bar(
             clipboard::toggle(&app, &target_monitor, Some(button));
         }
     });
+    let view = crate::monitoring::View::new(&right);
     if let Some(tray) = tray {
         right.append(&tray.widget());
     }
@@ -315,6 +321,7 @@ fn build_bar(
     });
     window.add_controller(keys);
     window.present();
+    view
 }
 
 pub fn run() -> gtk::glib::ExitCode {
@@ -403,12 +410,20 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         }
         let tray = tray.get().and_then(Option::as_ref);
         let monitors = display.monitors();
+        let mut monitoring_views = Vec::new();
         for index in 0..monitors.n_items() {
             let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() else {
                 continue;
             };
-            build_bar(app, &monitor, index, notifications.as_deref(), tray);
+            monitoring_views.push(build_bar(
+                app,
+                &monitor,
+                index,
+                notifications.as_deref(),
+                tray,
+            ));
         }
+        crate::monitoring::start(monitoring_views);
     });
     if session {
         if let Err(error) = app.register(gtk::gio::Cancellable::NONE) {
