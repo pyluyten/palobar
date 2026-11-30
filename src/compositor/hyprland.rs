@@ -1,6 +1,7 @@
 use super::{
     Action, Compositor, Configuration, Error, Event, EventFuture, EventHandler, KeyboardLayouts,
-    Kind, Output, OutputSetting, Result, Window, WindowId, Workspace, WorkspaceId,
+    Kind, LogicalOutput, Output, OutputMode, OutputSetting, Result, Window, WindowId, Workspace,
+    WorkspaceId,
 };
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -41,6 +42,23 @@ struct Monitor {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutputMonitor {
+    name: String,
+    description: Option<String>,
+    width: u32,
+    height: u32,
+    refresh_rate: f64,
+    scale: f64,
+    x: i32,
+    y: i32,
+    #[serde(default)]
+    available_modes: Vec<String>,
+    #[serde(default)]
+    disabled: bool,
+}
+
+#[derive(Deserialize)]
 struct Client {
     address: String,
     workspace: WorkspaceRef,
@@ -68,6 +86,84 @@ fn window_id(address: &str) -> Option<WindowId> {
         .ok()
         .filter(|&id| id != 0)
         .map(WindowId)
+}
+
+fn parse_mode(value: &str) -> Option<OutputMode> {
+    let (dimensions, refresh) = value.split_once('@')?;
+    let (width, height) = dimensions.split_once('x')?;
+    let width = width.parse::<u32>().ok().filter(|width| *width > 0)?;
+    let height = height.parse::<u32>().ok().filter(|height| *height > 0)?;
+    let refresh = refresh.strip_suffix("Hz").unwrap_or(refresh);
+    let refresh_rate = refresh
+        .parse::<f64>()
+        .ok()
+        .filter(|rate| rate.is_finite() && *rate > 0.0 && *rate <= f64::from(u32::MAX) / 1000.0)?;
+    Some(OutputMode {
+        width,
+        height,
+        refresh_rate: (refresh_rate * 1000.0).round() as u32,
+    })
+}
+
+fn mode_argument(mode: &OutputMode) -> String {
+    format!(
+        "{}x{}@{:.3}",
+        mode.width,
+        mode.height,
+        f64::from(mode.refresh_rate) / 1000.0
+    )
+}
+
+fn matching_mode(modes: &[OutputMode], current: &OutputMode) -> Option<usize> {
+    modes.iter().position(|mode| {
+        mode.width == current.width
+            && mode.height == current.height
+            && mode.refresh_rate.abs_diff(current.refresh_rate) <= 10
+    })
+}
+
+impl From<OutputMonitor> for Output {
+    fn from(monitor: OutputMonitor) -> Self {
+        let current = (monitor.width > 0
+            && monitor.height > 0
+            && monitor.refresh_rate.is_finite()
+            && monitor.refresh_rate > 0.0)
+            .then(|| OutputMode {
+                width: monitor.width,
+                height: monitor.height,
+                refresh_rate: (monitor.refresh_rate * 1000.0).round() as u32,
+            });
+        let mut modes: Vec<OutputMode> = monitor
+            .available_modes
+            .iter()
+            .filter_map(|mode| parse_mode(mode))
+            .collect();
+        let (current_mode, is_custom_mode) = match current {
+            Some(current) => match matching_mode(&modes, &current) {
+                Some(index) => (Some(index), false),
+                None => {
+                    modes.push(current);
+                    (Some(modes.len() - 1), true)
+                }
+            },
+            None => (None, false),
+        };
+        let logical = (monitor.scale.is_finite() && monitor.scale > 0.0).then(|| LogicalOutput {
+            width: (f64::from(monitor.width) / monitor.scale).round() as u32,
+            height: (f64::from(monitor.height) / monitor.scale).round() as u32,
+            scale: monitor.scale,
+        });
+        Self {
+            name: monitor.name,
+            model: monitor
+                .description
+                .filter(|description| !description.is_empty()),
+            modes,
+            current_mode,
+            is_custom_mode,
+            logical,
+        }
+    }
 }
 
 fn lua_string(value: &str) -> String {
@@ -220,11 +316,90 @@ impl Compositor for Hyprland {
     }
 
     fn outputs(&self) -> Result<BTreeMap<String, Output>> {
-        Err(unsupported("listing outputs"))
+        let monitors: Vec<OutputMonitor> = self.query("j/monitors")?;
+        Ok(monitors
+            .into_iter()
+            .filter(|monitor| !monitor.disabled)
+            .map(|monitor| {
+                let output: Output = monitor.into();
+                (output.name.clone(), output)
+            })
+            .collect())
     }
 
-    fn set_output(&self, _: &OsStr, _: OutputSetting, _: &OsStr) -> Result<()> {
-        Err(unsupported("changing output settings"))
+    fn set_output(&self, output: &OsStr, setting: OutputSetting, value: &OsStr) -> Result<()> {
+        let name = output
+            .to_str()
+            .filter(|name| {
+                !name.is_empty() && !name.contains(',') && !name.chars().any(char::is_control)
+            })
+            .ok_or_else(|| ipc_error("Invalid monitor name"))?;
+        let value = value
+            .to_str()
+            .filter(|value| !value.contains(',') && !value.chars().any(char::is_control))
+            .ok_or_else(|| ipc_error("Invalid monitor setting"))?;
+        let monitors: Vec<OutputMonitor> = self.query("j/monitors")?;
+        let monitor = monitors
+            .into_iter()
+            .find(|monitor| monitor.name == name && !monitor.disabled)
+            .ok_or_else(|| ipc_error("This monitor is no longer active"))?;
+        let (mode, scale) = match setting {
+            OutputSetting::Mode => {
+                let mode = parse_mode(value).ok_or_else(|| ipc_error("Invalid monitor mode"))?;
+                (mode_argument(&mode), monitor.scale)
+            }
+            OutputSetting::Scale => {
+                let scale = value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|scale| scale.is_finite() && *scale > 0.0)
+                    .ok_or_else(|| ipc_error("Invalid monitor scale"))?;
+                let current = (monitor.width > 0
+                    && monitor.height > 0
+                    && monitor.refresh_rate.is_finite()
+                    && monitor.refresh_rate > 0.0)
+                    .then(|| OutputMode {
+                        width: monitor.width,
+                        height: monitor.height,
+                        refresh_rate: (monitor.refresh_rate * 1000.0).round() as u32,
+                    })
+                    .ok_or_else(|| ipc_error("The monitor has no active mode"))?;
+                let available_modes: Vec<OutputMode> = monitor
+                    .available_modes
+                    .iter()
+                    .filter_map(|mode| parse_mode(mode))
+                    .collect();
+                let mode = matching_mode(&available_modes, &current)
+                    .map(|index| &available_modes[index])
+                    .unwrap_or(&current);
+                (mode_argument(&mode), scale)
+            }
+        };
+        let position = format!("{}x{}", monitor.x, monitor.y);
+        let lua = format!(
+            "hl.monitor({{ output = {}, mode = {}, position = {}, scale = {} }})",
+            lua_string(name),
+            lua_string(&mode),
+            lua_string(&position),
+            lua_string(&scale.to_string())
+        );
+        let response = self.request(&format!("/eval {lua}"))?;
+        let reply = String::from_utf8_lossy(&response);
+        match reply.trim() {
+            "ok" => Ok(()),
+            "unknown request" | "eval is only supported with the lua config manager" => {
+                let response = self.request(&format!(
+                    "/keyword monitor {name},{mode},{position},{scale}"
+                ))?;
+                let reply = String::from_utf8_lossy(&response);
+                if reply.trim() == "ok" {
+                    Ok(())
+                } else {
+                    Err(ipc_error(reply.trim()))
+                }
+            }
+            error => Err(ipc_error(error)),
+        }
     }
 
     fn keyboard_layouts(&self) -> Result<KeyboardLayouts> {
@@ -423,6 +598,60 @@ mod tests {
             ))
             .unwrap();
         backend.execute(Action::CloseWindow(windows[0].id)).unwrap();
+        server.join().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_outputs_and_changes_resolution_without_moving_monitor() {
+        let dir =
+            std::env::temp_dir().join(format!("palobar-hyprland-{}", glib::uuid_string_random()));
+        std::fs::create_dir(&dir).unwrap();
+        let socket = dir.join(".socket.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let backend = Hyprland::new(socket);
+        let monitor = r#"[{"name":"DP-1","description":"Example Display","width":1920,"height":1080,"refreshRate":60.056,"scale":1.25,"x":-1920,"y":0,"availableModes":["1920x1080@60.06Hz","1280x720@60.00Hz"]}]"#;
+        let server = std::thread::spawn(move || {
+            for (request, reply) in [
+                ("j/monitors", monitor),
+                ("j/monitors", monitor),
+                (
+                    r#"/eval hl.monitor({ output = "DP-1", mode = "1280x720@60.000", position = "-1920x0", scale = "1.25" })"#,
+                    "ok",
+                ),
+                ("j/monitors", monitor),
+                (
+                    r#"/eval hl.monitor({ output = "DP-1", mode = "1920x1080@60.060", position = "-1920x0", scale = "1.5" })"#,
+                    "ok",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut bytes = vec![0; request.len()];
+                stream.read_exact(&mut bytes).unwrap();
+                assert_eq!(bytes, request.as_bytes());
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let outputs = backend.outputs().unwrap();
+        let output = &outputs["DP-1"];
+        assert_eq!(output.model.as_deref(), Some("Example Display"));
+        assert_eq!(output.current_mode, Some(0));
+        assert!(!output.is_custom_mode);
+        assert_eq!(output.modes[0].refresh_rate, 60_060);
+        assert_eq!(output.logical.as_ref().unwrap().scale, 1.25);
+        backend
+            .set_output(
+                OsStr::new("DP-1"),
+                OutputSetting::Mode,
+                OsStr::new("1280x720@60.000"),
+            )
+            .unwrap();
+        backend
+            .set_output(OsStr::new("DP-1"), OutputSetting::Scale, OsStr::new("1.5"))
+            .unwrap();
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
