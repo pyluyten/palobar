@@ -10,14 +10,14 @@ ____
     - [x] workspace button
     - [x] clipboard+
     - [x] battery
-    - [ ] power profile
+    - [x] power profile
     - [x] dark, light
     - [ ] night mode - meh!
     - [ ] vpn
     - [x] screenshot (region)
     - [x] bluetooth
     - [ ] add a command to toggle panel?
-    - [ ] cpu ram applet
+    - [x] cpu ram applet
 * Launcher
     - [x] text entry
     - [x] dock
@@ -41,7 +41,7 @@ ____
 | bluetooth         | **todo**                                     |
 | screens           | ☑ *Done* for v1.                             |
 | sound             | ☑ *Done*.                                    |
-| energy            | need to add power profile |
+| energy            | ☑ *Done*.                                    |
 | multi task        | ☑ Done, in a sense...                        |
 | appearance        | ☑ Done                                       |
 | notification      | per app like gnome?                          |
