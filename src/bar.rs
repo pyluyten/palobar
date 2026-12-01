@@ -16,39 +16,50 @@ use std::time::Duration;
 pub const APP_ID: &str = "io.Astal.Palobar.RustBar";
 const PANEL_HEIGHT: i32 = 34;
 
-fn workspace_button(workspace: &Workspace) -> Button {
+fn workspace_button(name: &str, active: bool, focused: bool, urgent: bool) -> Button {
     let button = Button::new();
     button.add_css_class("workspace-pill");
-    if workspace.is_active {
+    if active {
         button.add_css_class("active");
     }
-    if workspace.is_focused {
+    if focused {
         button.add_css_class("focused");
     }
-    if workspace.is_urgent {
+    if urgent {
         button.add_css_class("urgent");
     }
     button.set_valign(gtk::Align::Center);
-    let fallback_tooltip = format!("Workspace {}", workspace.idx);
-    button.set_tooltip_text(Some(workspace.name.as_deref().unwrap_or(&fallback_tooltip)));
+    button.set_tooltip_text(Some(name));
 
     let dot = GtkBox::new(Orientation::Horizontal, 0);
     dot.add_css_class("workspace-dot");
     button.set_child(Some(&dot));
 
-    let id = workspace.id;
-    button.connect_clicked(move |_| compositor::dispatch(Action::FocusWorkspace(id)));
     button
 }
 
-fn refresh_workspace_widgets(box_: &GtkBox, workspaces: &[Workspace]) {
+fn clear_workspace_widgets(box_: &GtkBox) {
     let mut child = box_.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
         box_.remove(&widget);
     }
+}
+
+fn refresh_workspace_widgets(box_: &GtkBox, workspaces: &[Workspace]) {
+    box_.remove_css_class("wayland-workspaces");
+    clear_workspace_widgets(box_);
     for workspace in workspaces {
-        box_.append(&workspace_button(workspace));
+        let fallback = format!("Workspace {}", workspace.idx);
+        let button = workspace_button(
+            workspace.name.as_deref().unwrap_or(&fallback),
+            workspace.is_active,
+            workspace.is_focused,
+            workspace.is_urgent,
+        );
+        let id = workspace.id;
+        button.connect_clicked(move |_| compositor::dispatch(Action::FocusWorkspace(id)));
+        box_.append(&button);
     }
 }
 
@@ -144,6 +155,7 @@ fn style_provider() -> CssProvider {
          .workspace-pill:hover .workspace-dot { background-color: rgba(255,255,255,0.75); }\
          .workspace-pill.active .workspace-dot { background-color: rgba(255,255,255,0.65); }\
          .workspace-pill.focused .workspace-dot { min-width: 24px; min-height: 7px; background-color: #f6f5f4; }\
+         .wayland-workspaces .active .workspace-dot { min-width: 24px; min-height: 7px; background-color: #f6f5f4; }\
          .workspace-pill.urgent .workspace-dot { background-color: #e01b24; }\
          .system-menu-button image, .clipboard-button image { -gtk-icon-size: 15px; }\
          .notif-badge { background-color: #3584e4; color: #ffffff; border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 700; }",
@@ -180,19 +192,53 @@ fn build_bar(
     let workspace_box = GtkBox::new(Orientation::Horizontal, 2);
     workspace_box.add_css_class("workspaces");
     left.append(&workspace_box);
-    compositor::observe(&window, {
-        let workspace_box = workspace_box.downgrade();
-        move |state, change| {
-            if matches!(
-                change,
-                Change::Initial | Change::Workspaces | Change::Disconnected
-            ) {
-                if let Some(workspace_box) = workspace_box.upgrade() {
-                    refresh_workspace_widgets(&workspace_box, &state.workspaces);
+    let fallback = {
+        let (window, workspace_box) = (window.downgrade(), workspace_box.downgrade());
+        move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let workspace_box = workspace_box.clone();
+            compositor::observe(&window, move |state, change| {
+                if matches!(
+                    change,
+                    Change::Initial | Change::Workspaces | Change::Disconnected
+                ) {
+                    if let Some(workspace_box) = workspace_box.upgrade() {
+                        refresh_workspace_widgets(&workspace_box, &state.workspaces);
+                    }
+                }
+            });
+        }
+    };
+    let using_wayland = crate::wayland_workspaces::observe(
+        &window,
+        {
+            let workspace_box = workspace_box.downgrade();
+            move |workspaces| {
+                let Some(workspace_box) = workspace_box.upgrade() else {
+                    return;
+                };
+                workspace_box.add_css_class("wayland-workspaces");
+                clear_workspace_widgets(&workspace_box);
+                for (workspace, activation) in workspaces {
+                    let button = workspace_button(
+                        &workspace.name,
+                        workspace.active,
+                        false,
+                        workspace.urgent,
+                    );
+                    button.set_sensitive(workspace.can_activate);
+                    button.connect_clicked(move |_| activation.activate());
+                    workspace_box.append(&button);
                 }
             }
-        }
-    });
+        },
+        fallback.clone(),
+    );
+    if !using_wayland {
+        fallback();
+    }
 
     let right_click = GestureClick::new();
     right_click.set_button(gdk::BUTTON_SECONDARY);

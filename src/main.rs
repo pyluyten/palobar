@@ -17,6 +17,7 @@ mod quick_settings;
 mod run_command;
 mod session_services;
 mod tray;
+mod wayland_workspaces;
 mod workspace_dialog;
 
 use gtk::glib::ExitCode;
