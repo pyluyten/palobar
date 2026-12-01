@@ -296,6 +296,29 @@ fn build_bar(
     center.set_end_widget(Some(&right));
     window.set_child(Some(&center));
 
+    let outside_calendar = GestureClick::builder()
+        .button(0)
+        .propagation_phase(gtk::PropagationPhase::Capture)
+        .build();
+    let weak_app = app.downgrade();
+    let clock = clock.downgrade();
+    outside_calendar.connect_pressed(move |gesture, _, x, y| {
+        if gesture.current_button() == gdk::BUTTON_PRIMARY {
+            let on_clock = gesture
+                .widget()
+                .and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT))
+                .zip(clock.upgrade())
+                .is_some_and(|(target, clock)| target == clock || target.is_ancestor(&clock));
+            if on_clock {
+                return;
+            }
+        }
+        if let Some(app) = weak_app.upgrade() {
+            calendar::close(&app);
+        }
+    });
+    window.add_controller(outside_calendar);
+
     let date_copy = date.clone();
     gtk::glib::timeout_add_local(Duration::from_secs(10), move || {
         date_copy.set_text(&format_date());

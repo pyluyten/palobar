@@ -188,7 +188,7 @@ pub fn show_window(
     area.append(card);
     window.set_child(Some(&area));
     let click = gtk::GestureClick::builder()
-        .button(gdk::BUTTON_PRIMARY)
+        .button(0)
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
     let weak_window = window.downgrade();
