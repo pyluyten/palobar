@@ -1,0 +1,86 @@
+use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::Path;
+
+struct Style {
+    provider: gtk::CssProvider,
+    displays: Vec<glib::WeakRef<gdk::Display>>,
+}
+
+thread_local! {
+    static STYLES: RefCell<HashMap<&'static str, Style>> = RefCell::new(HashMap::new());
+}
+
+fn user_provider(path: &Path) -> Option<gtk::CssProvider> {
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!(
+                "[css] {}: {error}. Using the default style.",
+                path.display()
+            );
+            return None;
+        }
+    }
+
+    let provider = gtk::CssProvider::new();
+    let invalid = std::rc::Rc::new(Cell::new(false));
+    let handler = provider.connect_parsing_error({
+        let invalid = invalid.clone();
+        let path = path.to_owned();
+        move |_, section, error| {
+            invalid.set(true);
+            let location = section.start_location();
+            let source = section.file().and_then(|file| file.path());
+            eprintln!(
+                "[css] {}:{}:{}: {error}",
+                source.as_deref().unwrap_or(&path).display(),
+                location.lines() + 1,
+                location.line_chars() + 1,
+            );
+        }
+    });
+    provider.load_from_file(&gio::File::for_path(path));
+    provider.disconnect(handler);
+    if invalid.get() {
+        eprintln!("[css] Using the default style for {}.", path.display());
+        None
+    } else {
+        Some(provider)
+    }
+}
+
+pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &'static str) {
+    STYLES.with_borrow_mut(|styles| {
+        let style = styles.entry(filename).or_insert_with(|| {
+            let path = glib::user_config_dir().join("palobar").join(filename);
+            let provider = user_provider(&path).unwrap_or_else(|| {
+                let provider = gtk::CssProvider::new();
+                provider.load_from_data(default);
+                provider
+            });
+            Style {
+                provider,
+                displays: Vec::new(),
+            }
+        });
+        style.displays.retain(|display| display.upgrade().is_some());
+        if style
+            .displays
+            .iter()
+            .any(|reference| reference.upgrade().as_ref() == Some(display))
+        {
+            return;
+        }
+        gtk::style_context_add_provider_for_display(
+            display,
+            &style.provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        style.displays.push(display.downgrade());
+    });
+}

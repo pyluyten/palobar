@@ -625,13 +625,7 @@ pub fn launch() -> Result<(), String> {
 
 pub fn install_style(display: &gdk::Display) {
     dock::install_style(display);
-    let css = gtk::CssProvider::new();
-    css.load_from_data(include_str!("launcher.css"));
-    gtk::style_context_add_provider_for_display(
-        display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    crate::style::install(display, "launcher.css", include_str!("launcher.css"));
 }
 
 pub fn window(app: &gtk::Application) -> Option<gtk::Window> {
