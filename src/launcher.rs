@@ -185,6 +185,7 @@ struct Launcher {
     results: RefCell<Vec<usize>>,
     current_page: Cell<usize>,
     active_grid: Cell<usize>,
+    pending_filter: Cell<Option<glib::SourceId>>,
 }
 
 impl Launcher {
@@ -249,13 +250,15 @@ impl Launcher {
             .borrow()
             .len()
             .div_ceil(self.grids[0].tiles.len());
-        self.previous.set_visible(count > 1);
-        self.next.set_visible(count > 1);
+        let pagination_opacity = if count > 1 { 1.0 } else { 0.0 };
+        self.previous.set_opacity(pagination_opacity);
+        self.next.set_opacity(pagination_opacity);
         self.previous.set_sensitive(self.current_page.get() > 0);
         self.next.set_sensitive(self.current_page.get() + 1 < count);
-        self.dots.set_visible(count > 1);
+        self.dots.set_opacity(pagination_opacity);
+        self.dots.set_sensitive(count > 1);
         let mut children = self.dots.first_child();
-        for page in 0..count {
+        for page in 0..count.max(1) {
             let button = match children.and_downcast::<gtk::Button>() {
                 Some(button) => {
                     children = button.next_sibling();
@@ -324,6 +327,28 @@ impl Launcher {
                 .checked_sub(1)
                 .is_some_and(|page| self.go(page))
         }
+    }
+
+    fn cancel_filter(&self) -> bool {
+        if let Some(source) = self.pending_filter.take() {
+            source.remove();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn schedule_filter(self: &Rc<Self>, text: String) {
+        self.cancel_filter();
+        let weak = Rc::downgrade(self);
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+                if let Some(launcher) = weak.upgrade() {
+                    launcher.pending_filter.take();
+                    launcher.filter(&text);
+                }
+            });
+        self.pending_filter.set(Some(source));
     }
 
     fn filter(self: &Rc<Self>, text: &str) {
@@ -441,6 +466,7 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
         results: RefCell::default(),
         current_page: Cell::default(),
         active_grid: Cell::default(),
+        pending_filter: Cell::default(),
     });
     launcher.bind_grid(0);
     launcher.bind_grid(1);
@@ -456,12 +482,15 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     let weak = Rc::downgrade(&launcher);
     search.connect_changed(move |entry| {
         if let Some(launcher) = weak.upgrade() {
-            launcher.filter(&entry.text());
+            launcher.schedule_filter(entry.text().to_string());
         }
     });
     let weak = Rc::downgrade(&launcher);
-    search.connect_activate(move |_| {
+    search.connect_activate(move |entry| {
         if let Some(launcher) = weak.upgrade() {
+            if launcher.cancel_filter() {
+                launcher.filter(&entry.text());
+            }
             if let Some(&index) = launcher.results.borrow().first() {
                 launcher.launch(index);
             }
@@ -469,9 +498,14 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     });
     let search_keys = gtk::EventControllerKey::new();
     let weak = Rc::downgrade(&launcher);
-    search_keys.connect_key_pressed(move |_, key, _, _| {
+    search_keys.connect_key_pressed(move |controller, key, _, _| {
         if matches!(key, gdk::Key::Down | gdk::Key::KP_Down) {
             if let Some(launcher) = weak.upgrade() {
+                if let Some(entry) = controller.widget().and_downcast::<gtk::Entry>() {
+                    if launcher.cancel_filter() {
+                        launcher.filter(&entry.text());
+                    }
+                }
                 let grid = &launcher.grids[launcher.active_grid.get()];
                 if let Some(first) = grid.tiles.first().filter(|tile| tile.index.get().is_some()) {
                     grid.root.select_child(&first.child);
@@ -563,6 +597,14 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     });
     window.add_controller(click);
 
+    window.connect_unrealize({
+        let weak = Rc::downgrade(&launcher);
+        move |_| {
+            if let Some(launcher) = weak.upgrade() {
+                launcher.cancel_filter();
+            }
+        }
+    });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |_, key, _, _| {
