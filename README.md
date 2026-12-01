@@ -1,20 +1,43 @@
-palobar is a cheap clone of GNOME visual style for niri, and a niri-control-center.
-
-I am copying top bar & quick settings. dash-to-dock is possible.
-appindicator & clipboard history are included.
+palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center.
 
 ![bar](screenshot/top-bar.png)
 
-While in niri overview mode, it behaves like gnome.
+# Why
+
+GNOME UI is excellent. By far most usual complaint is lack of customization - which is possible to work on. Meantine I felt furstrated regarding young wayland shells. So instead of reinvesting the wheel let's reproduce GNOME basic UI & allow to customize *some* stuff
+
+Key  principles : inform and let the user choose
+
+- no hard dep : runtime dep. Let the user pick these runtime deps or choose other ones (for clipboard, background, lockscreen...).
+
+- analyse running service, no install - like for which portals are running
+
+- parse compositor config, no change. The user is the one who writes config.
+
+
+
+# What
+
+While in niri overview mode, it behaves like gnome. It is also possible to trigger the launcher from a command.
 
 ![launcher](screenshot/launcher.png)
 
-the control center allows to check or run various services. It allows to edit global shortcuts.
+The control center allows to check or run various services like the GNOME control center, including editing Global Shortcuts.
+
++ a json will write what is only used by palobar, like 
+  + wallpaper setup,
+  + lockscreen setup,
+  + favourite apps (pinned to dock)
++ gsettings write what is shared by gtk
+  + color scheme
+  + accent color
++ no amendment to niri config but live config + kdl may be shown
+  + live config outputs
+  + live config mouse theme
+  + switch keyboard layout
 
 <details>
 <summary>Settings</summary>
-
-Settings imitate gnome-control-center but do not depend on GNOME tech and let you leverage existing config UI when there is. The goal is to achieve a cheap clone and be close visually. But it is not intended to reproduce full setups. For example printers is mostly a link to cups web if you activated it. Input sources is a link to fcitx/ibus. So you get all config accessible from a single place but it stays compatible with distros and services.
 
 ![prefs output](screenshot/prefs-10output.png)
 
@@ -32,28 +55,17 @@ Settings imitate gnome-control-center but do not depend on GNOME tech and let yo
 
 ![prefs security](screenshot/prefs-80security.png)
 
-+ a json will write what is only used by palobar , 
-    + wallpaper setup,
-    + lockscreen setup,
-    + favourite apps (pinned to dock)
-+ gsettings write what is shared by gtk
-    + color scheme
-    + accent color
-+ no amendment to niri config but live config + kdl shown
-    + live config outputs
-    + live config mouse theme
-    + switch keyboard layout
-
-
 </details>
 
 # Build & Usage
 
 The code is now rust and mainly depends on gtk & gtk-layer-shell.
 
-Runtime integrations are optional. Report it as a bug if some missing command makes palobar fail or if palobar fails to report a missing component.
 
-- `niri` is atm the only supported compositor
+
+Principe : palobar should alows display a message if some feature is unavaible because some component is missing.
+
+- `niri`, `sway` are the only supported compositors atm.
 - `swaybg` to set wallpaper
 - `swayidle` and system PAM library is required for lock screen
 - `wl-clipboard`, `cliphist`
@@ -63,7 +75,6 @@ Runtime integrations are optional. Report it as a bug if some missing command ma
 - PipeWire/WirePlumber (`wpctl`)
 - `systemctl` for power actions
 - CUPS (`lpstat`)
-
 
 ## Niri Notes
 
@@ -96,13 +107,13 @@ make install-pam
 
 dependencies for main distrib
 
-| Distribution | Packages |
-| --- | --- |
-| Arch Linux | `base-devel rust pkgconf gtk4 gtk4-layer-shell gtksourceview5 libxkbcommon` |
-| Ubuntu | `build-essential cargo rustc pkg-config libgtk-4-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libxkbregistry-dev` |
-| Fedora | `gcc gcc-c++ make cargo pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel gtksourceview5-devel libxkbcommon-devel` |
+| Distribution | Packages                                                                                                                |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Arch Linux   | `base-devel rust pkgconf gtk4 gtk4-layer-shell gtksourceview5 libxkbcommon`                                             |
+| Ubuntu       | `build-essential cargo rustc pkg-config libgtk-4-dev libgtk4-layer-shell-dev libgtksourceview-5-dev libxkbregistry-dev` |
+| Fedora       | `gcc gcc-c++ make cargo pkgconf-pkg-config gtk4-devel gtk4-layer-shell-devel gtksourceview5-devel libxkbcommon-devel`   |
 
-## components 
+## components
 
 Main commands are :
 
@@ -135,6 +146,3 @@ download the appimage and chmod +x then use appimage like this. Once tested, you
 # TODO
 
 See [TODO](TODO.md).
-
-
-
