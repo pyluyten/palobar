@@ -21,7 +21,7 @@ fn missing_tools() -> Option<String> {
         .collect();
     (!missing.is_empty()).then(|| {
         format!(
-            "Clipboard history requires {} in Palobar's PATH.",
+            "Clipboard history is unavailable. Install {} and make sure it is in Palobar's PATH.",
             missing.join(", ")
         )
     })
@@ -88,7 +88,8 @@ fn parse_entry(line: &str) -> Option<Entry> {
     };
     Some(Entry {
         id,
-        preview: preview.to_owned(),
+        // GTK labels cannot contain NUL bytes. Copying still decodes the original ID.
+        preview: preview.replace('\0', "�"),
         mime,
     })
 }
@@ -256,14 +257,14 @@ impl Drawer {
         let watch_error =
             missing_tools().or_else(|| WATCH_ERROR.with(|error| error.borrow().clone()));
         let error = self.error.borrow();
-        self.status.set_visible(error.is_some() || !matches);
+        self.status.set_visible(watch_error.is_some() || error.is_some() || !matches);
         self.status.set_vexpand(!matches);
-        self.message.set_text(if let Some(error) = *error {
+        self.message.set_text(if let Some(error) = watch_error.as_deref() {
+            error
+        } else if let Some(error) = *error {
             error
         } else if self.busy.get() {
             "Loading clipboard history…"
-        } else if let Some(error) = watch_error.as_deref() {
-            error
         } else if rows.is_empty() {
             "Clipboard is empty"
         } else {
@@ -589,6 +590,13 @@ pub fn register_panel_action(app: &gtk::Application) {
 #[cfg(test)]
 mod tests {
     use super::parse_entry;
+
+    #[test]
+    fn clipboard_preview_replaces_nul_without_changing_entry_id() {
+        let entry = parse_entry("42\ta\0bc").unwrap();
+        assert_eq!(entry.id, 42);
+        assert_eq!(entry.preview, "a�bc");
+    }
 
     #[test]
     fn parses_cliphist_images_and_preserves_tabs_and_spaces_in_text() {
