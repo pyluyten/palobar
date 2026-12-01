@@ -40,3 +40,13 @@ window.quick-settings-window { background: transparent; color: #f6f5f4; font: 13
 .qs-slider trough { min-height: 4px; background-color: #606060; }
 .qs-slider highlight { background-color: #3584e4; }
 .qs-slider slider { min-width: 16px; min-height: 16px; margin: -6px -8px; background: white; }
+
+.qs-power-mode > button {
+  background: #454549;
+  color: #f6f5f4;
+  border: none;
+  border-radius: 999px;
+  padding: 8px 14px;
+}
+.qs-power-mode > button:hover { background: #535359; }
+.qs-power-mode popover button.active { background: #197c8e; color: white; }

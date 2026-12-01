@@ -1120,6 +1120,123 @@ impl Dnd {
     }
 }
 
+fn power_mode(card: &gtk::Box) {
+    let tile = gtk::MenuButton::builder()
+        .tooltip_text("Power Mode")
+        .build();
+    tile.add_css_class("qs-power-mode");
+    let contents = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    contents.append(&gtk::Image::from_icon_name(
+        "power-profile-balanced-symbolic",
+    ));
+    let labels = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    labels.set_hexpand(true);
+    let title = gtk::Label::builder()
+        .label("Power Mode")
+        .xalign(0.0)
+        .build();
+    title.add_css_class("qs-toggle-title");
+    let subtitle = gtk::Label::builder().label("Checking…").xalign(0.0).build();
+    subtitle.add_css_class("qs-toggle-subtitle");
+    labels.append(&title);
+    labels.append(&subtitle);
+    contents.append(&labels);
+    contents.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+    tile.set_child(Some(&contents));
+    let popover = gtk::Popover::new();
+    let choices = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let status = gtk::Label::new(None);
+    status.set_wrap(true);
+    status.set_max_width_chars(32);
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    menu.append(&choices);
+    menu.append(&status);
+    popover.set_child(Some(&menu));
+    tile.set_popover(Some(&popover));
+
+    let refresh = {
+        let (subtitle, choices, status) = (
+            subtitle.downgrade(),
+            choices.downgrade(),
+            status.downgrade(),
+        );
+        let busy = Rc::new(Cell::new(false));
+        move |profile: Option<&'static str>| {
+            if busy.replace(true) {
+                return;
+            }
+            if let Some(choices) = choices.upgrade() {
+                choices.set_sensitive(false);
+            }
+            let (subtitle, choices, status, busy) = (
+                subtitle.clone(),
+                choices.clone(),
+                status.clone(),
+                busy.clone(),
+            );
+            glib::spawn_future_local(async move {
+                let error = if let Some(profile) = profile {
+                    command(&["powerprofilesctl", "set", profile]).await.err()
+                } else {
+                    None
+                };
+                let result = crate::preferences::power::power_profiles_state().await;
+                busy.set(false);
+                let (Some(subtitle), Some(choices), Some(status)) =
+                    (subtitle.upgrade(), choices.upgrade(), status.upgrade())
+                else {
+                    return;
+                };
+                match result {
+                    Ok((profiles, current)) => {
+                        subtitle.set_text(
+                            profiles
+                                .iter()
+                                .find(|(id, _)| *id == current)
+                                .map_or(current.as_str(), |(_, name)| *name),
+                        );
+                        let mut child = choices.first_child();
+                        while let Some(widget) = child {
+                            child = widget.next_sibling();
+                            if let Ok(button) = widget.downcast::<gtk::Button>() {
+                                let id = button.widget_name();
+                                button.set_visible(
+                                    profiles.iter().any(|(profile, _)| *profile == id),
+                                );
+                                button.set_sensitive(id != current);
+                                active(&button, id == current);
+                            }
+                        }
+                        choices.set_sensitive(true);
+                        status.set_text(error.as_deref().unwrap_or(""));
+                    }
+                    Err(message) => {
+                        subtitle.set_text("Unavailable");
+                        status.set_text(&message);
+                    }
+                }
+            });
+        }
+    };
+    for &(id, name) in crate::preferences::power::PROFILES {
+        let button = gtk::Button::with_label(name);
+        button.set_widget_name(id);
+        button.set_sensitive(false);
+        let refresh = refresh.clone();
+        button.connect_clicked(move |_| refresh(Some(id)));
+        choices.append(&button);
+    }
+    tile.connect_map({
+        let refresh = refresh.clone();
+        move |_| refresh(None)
+    });
+    popover.connect_map(move |_| refresh(None));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tile.set_hexpand(true);
+    row.append(&tile);
+    card.append(&row);
+}
+
 fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airplane>, Rc<Caffeine>) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_homogeneous(true);
@@ -1172,6 +1289,7 @@ fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airpla
         busy: Cell::new(false),
         revision: Cell::new(0),
     });
+    power_mode(card);
     let extra_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     extra_row.set_homogeneous(true);
     let airplane = Airplane::new(&extra_row, app);

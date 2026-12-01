@@ -11,7 +11,7 @@ mod mouse;
 #[path = "preferences/multitask.rs"]
 mod multitask;
 #[path = "preferences/power.rs"]
-mod power;
+pub(crate) mod power;
 #[path = "preferences/printers.rs"]
 mod printers;
 #[path = "preferences/security.rs"]

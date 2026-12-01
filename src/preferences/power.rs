@@ -147,11 +147,35 @@ fn group(config: &Value, path: &Path, status: &gtk::Label, setting: Setting) -> 
     group
 }
 
-const PROFILES: &[(&str, &str)] = &[
+pub(crate) const PROFILES: &[(&str, &str)] = &[
     ("performance", "Performance"),
     ("balanced", "Balanced"),
     ("power-saver", "Power Saver"),
 ];
+pub(crate) async fn power_profiles_state(
+) -> Result<(Vec<(&'static str, &'static str)>, String), String> {
+    use crate::quick_settings::command;
+    if glib::find_program_in_path("powerprofilesctl").is_none() {
+        return Err(
+            "Install powerprofilesctl and enable a compatible power profiles service.".to_owned(),
+        );
+    }
+    let listed = command(&["powerprofilesctl", "list"]).await?;
+    let current = command(&["powerprofilesctl", "get"]).await?;
+    let profiles: Vec<_> = PROFILES
+        .iter()
+        .copied()
+        .filter(|(id, _)| {
+            listed
+                .lines()
+                .any(|line| line.trim().trim_start_matches('*').trim() == format!("{id}:"))
+        })
+        .collect();
+    if profiles.is_empty() {
+        return Err("The power profiles service reported no supported profiles.".to_owned());
+    }
+    Ok((profiles, current))
+}
 const POWER_KEYS: &[(&str, &str)] = &[
     ("poweroff", "Power Off"),
     ("suspend", "Suspend"),
@@ -197,25 +221,14 @@ fn power_profiles(content: &gtk::Box) {
             let (dropdown, status) = (dropdown.clone(), status.clone());
             let (busy, available) = (busy.clone(), available.clone());
             glib::spawn_future_local(async move {
-                let result = async {
-                    if glib::find_program_in_path("powerprofilesctl").is_none() {
-                        return Err("Install powerprofilesctl and enable a compatible power profiles service.".to_owned());
-                    }
-                    let listed = command(&["powerprofilesctl", "list"]).await?;
-                    let current = command(&["powerprofilesctl", "get"]).await?;
-                    let profiles: Vec<_> = PROFILES.iter().copied().filter(|(id, _)| {
-                        listed.lines().any(|line| line.trim().trim_start_matches('*').trim() == format!("{id}:"))
-                    }).collect();
-                    if profiles.is_empty() {
-                        return Err("The power profiles service reported no supported profiles.".to_owned());
-                    }
-                    Ok((profiles, current))
-                }.await;
+                let result = power_profiles_state().await;
                 if let (Some(dropdown), Some(status)) = (dropdown.upgrade(), status.upgrade()) {
                     match result {
                         Ok((profiles, current)) => {
                             let names: Vec<_> = profiles.iter().map(|(_, name)| *name).collect();
-                            let selected = profiles.iter().position(|(id, _)| *id == current)
+                            let selected = profiles
+                                .iter()
+                                .position(|(id, _)| *id == current)
                                 .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32);
                             available.replace(profiles);
                             dropdown.set_model(Some(&gtk::StringList::new(&names)));
