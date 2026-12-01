@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) const FALLBACK_COLOR: &str = "#131316";
-const CSS: &str = include_str!("lockscreen.css");
+const CSS: &str = include_str!("css/lockscreen.css");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
@@ -416,14 +416,10 @@ fn run_lock() -> Result<(), String> {
     gtk::init().map_err(|error| error.to_string())?;
     let (display, user, native) = prerequisites()?;
     let (background, color, background_mode) = load_background();
-    let css = gtk::CssProvider::new();
-    css.load_from_data(&format!(
-        "{CSS}\nwindow.lock-window {{ background-color: {color}; }}"
-    ));
-    gtk::style_context_add_provider_for_display(
+    crate::style::install(
         &display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        "lockscreen.css",
+        &format!("{CSS}\nwindow.lock-window {{ background-color: {color}; }}"),
     );
     let name = glib::real_name();
     let display_name = name.to_string_lossy();
@@ -460,7 +456,6 @@ fn run_lock() -> Result<(), String> {
         session.main_loop.run();
         timer.remove();
     }
-    gtk::style_context_remove_provider_for_display(&display, &css);
     if session.outcome.get() == Outcome::Unlocked {
         Ok(())
     } else {

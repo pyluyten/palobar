@@ -460,14 +460,10 @@ fn build_window(app: &Application) {
 }
 
 fn install_style(app: &Application) {
-    let provider = CssProvider::new();
-    provider.load_from_data(include_str!("run_command.css"));
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        if crate::style::install(&display, "run_command.css", include_str!("css/run_command.css")) {
+            return;
+        }
 
         if let Some(settings) = gtk::gio::SettingsSchemaSource::default()
             .and_then(|source| source.lookup("org.gnome.desktop.interface", true))

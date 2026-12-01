@@ -975,13 +975,7 @@ pub fn run() -> glib::ExitCode {
     app.connect_startup(|app| {
         follow_color_scheme(app);
         if let Some(display) = gtk::gdk::Display::default() {
-            let provider = gtk::CssProvider::new();
-            provider.load_from_data(include_str!("preferences.css"));
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
+            crate::style::install(&display, "preferences.css", include_str!("css/preferences.css"));
         }
     });
     app.connect_activate(build);

@@ -7,6 +7,7 @@ use std::path::Path;
 
 struct Style {
     provider: gtk::CssProvider,
+    custom: bool,
     displays: Vec<glib::WeakRef<gdk::Display>>,
 }
 
@@ -54,17 +55,20 @@ fn user_provider(path: &Path) -> Option<gtk::CssProvider> {
     }
 }
 
-pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &'static str) {
+pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &str) -> bool {
     STYLES.with_borrow_mut(|styles| {
         let style = styles.entry(filename).or_insert_with(|| {
             let path = glib::user_config_dir().join("palobar").join(filename);
-            let provider = user_provider(&path).unwrap_or_else(|| {
+            let user = user_provider(&path);
+            let custom = user.is_some();
+            let provider = user.unwrap_or_else(|| {
                 let provider = gtk::CssProvider::new();
                 provider.load_from_data(default);
                 provider
             });
             Style {
                 provider,
+                custom,
                 displays: Vec::new(),
             }
         });
@@ -74,7 +78,7 @@ pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &
             .iter()
             .any(|reference| reference.upgrade().as_ref() == Some(display))
         {
-            return;
+            return style.custom;
         }
         gtk::style_context_add_provider_for_display(
             display,
@@ -82,5 +86,6 @@ pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         style.displays.push(display.downgrade());
-    });
+        style.custom
+    })
 }

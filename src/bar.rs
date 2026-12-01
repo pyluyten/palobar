@@ -6,8 +6,8 @@ use chrono::Local;
 use gtk::gdk;
 use gtk::prelude::*;
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, CssProvider,
-    EventControllerKey, EventControllerScroll, GestureClick, Image, Label, Orientation,
+    Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, EventControllerKey,
+    EventControllerScroll, GestureClick, Image, Label, Orientation,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::process::Command;
@@ -132,35 +132,6 @@ fn volume_icon() -> &'static str {
         return "audio-volume-medium-symbolic";
     };
     quick_settings::volume_icon(&String::from_utf8_lossy(&output.stdout))
-}
-
-fn style_provider() -> CssProvider {
-    let provider = CssProvider::new();
-    provider.load_from_data(
-        "window.panel-window { background: transparent; color: #f6f5f4; font-family: Cantarell, Inter, sans-serif; font-size: 13.5px; font-weight: 600; }\
-         .panel { background-color: rgba(19, 19, 22, 0.92); min-height: 30px; padding: 2px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); }\
-         .panel-button { background: transparent; border: none; border-radius: 999px; padding: 2px 10px; color: #f6f5f4; }\
-         .monitoring-button > button { background-color: #36363d; background-image: none; box-shadow: none; border: none; border-radius: 999px; padding: 2px 10px; color: #f6f5f4; }\
-         .monitoring-button > button:hover { background-color: #484851; }\
-         popover.monitoring-menu > contents, popover.monitoring-menu > arrow { background: #242429; color: #f6f5f4; border: 1px solid #494950; }\
-         popover.monitoring-menu button { background: #131316f2; color: #f6f5f4; }\
-         popover.monitoring-menu button:hover { background: #484851; }\
-         .panel-button:hover { background-color: rgba(255,255,255,0.14); }\
-         .panel-button.open { background-color: rgba(255,255,255,0.22); }\
-         .panel-left, .panel-right { background: transparent; }\
-         .workspaces { padding: 3px 8px; border-radius: 999px; }\
-         .workspaces:hover { background-color: rgba(255,255,255,0.14); }\
-         .workspace-pill { background: transparent; background-image: none; box-shadow: none; border: none; border-radius: 999px; padding: 3px 4px; min-width: 0; min-height: 0; }\
-         .workspace-dot { min-width: 7px; min-height: 7px; border-radius: 999px; background-color: rgba(255,255,255,0.42); }\
-         .workspace-pill:hover .workspace-dot { background-color: rgba(255,255,255,0.75); }\
-         .workspace-pill.active .workspace-dot { background-color: rgba(255,255,255,0.65); }\
-         .workspace-pill.focused .workspace-dot { min-width: 24px; min-height: 7px; background-color: #f6f5f4; }\
-         .wayland-workspaces .active .workspace-dot { min-width: 24px; min-height: 7px; background-color: #f6f5f4; }\
-         .workspace-pill.urgent .workspace-dot { background-color: #e01b24; }\
-         .system-menu-button image, .clipboard-button image { -gtk-icon-size: 15px; }\
-         .notif-badge { background-color: #3584e4; color: #ffffff; border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 700; }",
-    );
-    provider
 }
 
 fn build_bar(
@@ -465,12 +436,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         if compositor::active().is_ok_and(|backend| backend.supports_overview()) {
             overview::install(app, &display);
         }
-        let provider = style_provider();
-        gtk::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        crate::style::install(&display, "bar.css", include_str!("css/bar.css"));
         let notifications = match notifications::start(app, &display) {
             Ok(service) => Some(service),
             Err(error) => {

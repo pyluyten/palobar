@@ -692,12 +692,10 @@ pub fn register_panel_action(app: &gtk::Application) {
 }
 
 pub fn install_style(display: &gdk::Display) {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("workspace_dialog.css"));
-    gtk::style_context_add_provider_for_display(
+    crate::style::install(
         display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        "workspace_dialog.css",
+        include_str!("css/workspace_dialog.css"),
     );
 }
 

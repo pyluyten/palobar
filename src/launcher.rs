@@ -625,7 +625,7 @@ pub fn launch() -> Result<(), String> {
 
 pub fn install_style(display: &gdk::Display) {
     dock::install_style(display);
-    crate::style::install(display, "launcher.css", include_str!("launcher.css"));
+    crate::style::install(display, "launcher.css", include_str!("css/launcher.css"));
 }
 
 pub fn window(app: &gtk::Application) -> Option<gtk::Window> {

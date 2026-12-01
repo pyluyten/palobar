@@ -826,28 +826,10 @@ pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Servic
         timer: RefCell::default(),
         owns_name: Cell::default(),
     });
-    let css = gtk::CssProvider::new();
-    css.load_from_data(
-        "window.notification-toast-window { background: transparent; }
-        .notification-toast-card { background: #333; color: #f6f5f4; min-width: 330px;
-        border-radius: 18px; border: 1px solid rgba(255,255,255,0.12); padding: 12px; }
-        .notification-toast-title { font-weight: 700; }
-        .notification-toast-card button.notification-focus {
-            background: transparent; border: none; padding: 0; box-shadow: none; color: inherit;
-        }
-        .notification-toast-card button.notification-toast-dismiss {
-            background: transparent; border: none; border-radius: 999px;
-            box-shadow: none; padding: 2px 4px; color: rgba(246, 245, 244, 0.65);
-        }
-        .notification-toast-card button.notification-toast-dismiss:hover,
-        .notification-toast-card button.notification-toast-dismiss:active {
-            background-color: rgba(255, 255, 255, 0.12); color: #f6f5f4;
-        }",
-    );
-    gtk::style_context_add_provider_for_display(
+    crate::style::install(
         display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        "notifications.css",
+        include_str!("css/notifications.css"),
     );
     if let Err(error) = service.set_enabled(true) {
         eprintln!("[notifications] {error}");

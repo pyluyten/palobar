@@ -15,6 +15,8 @@ Key  principles : inform and let the user choose
 - parse compositor config, no change. The user is the one who writes config.
 
 
+While i want to mimic GNOME, you may put the same css in src/ in your config folder (XDG CONFIG / palobar) and have fun with it.
+
 
 # What
 
@@ -60,8 +62,6 @@ The control center allows to check or run various services like the GNOME contro
 # Build & Usage
 
 The code is now rust and mainly depends on gtk & gtk-layer-shell.
-
-
 
 Principe : palobar should alows display a message if some feature is unavaible because some component is missing.
 

@@ -424,13 +424,7 @@ pub fn close(app: &gtk::Application) -> bool {
 }
 
 pub fn install_style(display: &gdk::Display) {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("clipboard.css"));
-    gtk::style_context_add_provider_for_display(
-        display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    crate::style::install(display, "clipboard.css", include_str!("css/clipboard.css"));
 }
 
 pub fn toggle(app: &gtk::Application, monitor: &gdk::Monitor, indicator: Option<&gtk::Button>) {

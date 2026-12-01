@@ -1316,12 +1316,10 @@ fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airpla
 }
 
 pub fn install_style(display: &gdk::Display) {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("quick_settings.css"));
-    gtk::style_context_add_provider_for_display(
+    crate::style::install(
         display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        "quick_settings.css",
+        include_str!("css/quick_settings.css"),
     );
 }
 

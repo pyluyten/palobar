@@ -151,13 +151,7 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
 }
 
 pub fn install(app: &gtk::Application, display: &gdk::Display) {
-    let css = gtk::CssProvider::new();
-    css.load_from_data("window.overview-capture-window { background: transparent; }");
-    gtk::style_context_add_provider_for_display(
-        display,
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    crate::style::install(display, "overview.css", include_str!("css/overview.css"));
     let weak_app = app.downgrade();
     let monitors = display.monitors();
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();

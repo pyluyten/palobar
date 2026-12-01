@@ -49,13 +49,7 @@ fn clear(box_: &gtk::Box) {
 }
 
 pub fn install_style(display: &gdk::Display) {
-    let provider = gtk::CssProvider::new();
-    provider.load_from_data(include_str!("calendar.css"));
-    gtk::style_context_add_provider_for_display(
-        display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    crate::style::install(display, "calendar.css", include_str!("css/calendar.css"));
 }
 
 pub fn is_open(app: &gtk::Application) -> bool {
