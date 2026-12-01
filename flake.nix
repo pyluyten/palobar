@@ -10,12 +10,6 @@
       cat ${pkgs.gdk-pixbuf}/${pkgs.gdk-pixbuf.binaryDir}/loaders.cache \
         ${pkgs.webp-pixbuf-loader}/${pkgs.gdk-pixbuf.binaryDir}/webp-loaders.cache > "$out"
     '';
-    swaybg = pkgs.swaybg.overrideAttrs (old: {
-      postInstall = (old.postInstall or "") + ''
-        export GDK_PIXBUF_MODULE_FILE="${pixbufLoaders}"
-      '';
-    });
-    desktopTools = [swaybg pkgs.swayidle];
     gnomeSettings = pkgs.gnome-settings-daemon;
     shortcutSchemas = "${gnomeSettings.gsettings-schemas or (pkgs.lib.getLib gnomeSettings)}/share/gsettings-schemas/${gnomeSettings.name}";
     runtimeTools = with pkgs; [
@@ -54,7 +48,6 @@
           --prefix XDG_DATA_DIRS : "${shortcutSchemas}"
           --set GDK_PIXBUF_MODULE_FILE "${pixbufLoaders}"
           --set PALOBAR_GTKSOURCE_LANGUAGE_DIR "$out/share/palobar/language-specs"
-          --prefix PATH : "${pkgs.lib.makeBinPath desktopTools}"
           --suffix PATH : "${pkgs.lib.makeBinPath runtimeTools}"
           --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam]}"
         )
@@ -81,7 +74,7 @@
         pkgs.gtksourceview5
         pkgs.libxkbcommon.out
         pkgs.gsettings-desktop-schemas
-      ] ++ desktopTools;
+      ];
       shellHook = ''
         export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.pam]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         export PATH="$PATH:${pkgs.lib.makeBinPath runtimeTools}"
