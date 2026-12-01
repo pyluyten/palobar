@@ -173,6 +173,7 @@ pub fn show_window(
         .title(title)
         .build();
     window.add_css_class(class);
+    window.add_css_class("panel-popup");
     window.init_layer_shell();
     window.set_namespace(Some(namespace));
     window.set_monitor(Some(monitor));
@@ -224,6 +225,16 @@ pub fn show_window(
         });
     }
     window
+}
+
+pub(crate) fn close_others(app: &gtk::Application, keep: Option<&str>) {
+    for window in app.windows() {
+        if window.has_css_class("panel-popup")
+            && !keep.is_some_and(|class| window.has_css_class(class))
+        {
+            window.close();
+        }
+    }
 }
 
 pub fn close(app: &gtk::Application, class: &str) -> bool {

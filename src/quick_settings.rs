@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub const ACTION: &str = "toggle-quick-settings";
 const TITLE: &str = "Quick Settings";
-const CLASS: &str = "quick-settings-window";
+pub(crate) const CLASS: &str = "quick-settings-window";
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 
 pub(crate) async fn command(args: &[&str]) -> Result<String, String> {

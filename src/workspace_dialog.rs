@@ -573,6 +573,7 @@ pub fn open(app: &gtk::Application, monitor: &gdk::Monitor) {
         .default_height(500.min(geometry.height()))
         .build();
     window.add_css_class(CLASS);
+    window.add_css_class("panel-popup");
     window.init_layer_shell();
     window.set_namespace(Some("palobar-workspaces"));
     window.set_monitor(Some(monitor));

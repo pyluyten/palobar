@@ -342,28 +342,36 @@ fn build_bar(
     center.set_end_widget(Some(&right));
     window.set_child(Some(&center));
 
-    let outside_calendar = GestureClick::builder()
+    let outside_popup = GestureClick::builder()
         .button(0)
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
     let weak_app = app.downgrade();
-    let clock = clock.downgrade();
-    outside_calendar.connect_pressed(move |gesture, _, x, y| {
-        if gesture.current_button() == gdk::BUTTON_PRIMARY {
-            let on_clock = gesture
+    let triggers = [
+        (clock.downgrade(), calendar::CLASS),
+        (system_menu.downgrade(), quick_settings::CLASS),
+        (clipboard.downgrade(), clipboard::CLASS),
+    ];
+    outside_popup.connect_pressed(move |gesture, _, x, y| {
+        let Some(app) = weak_app.upgrade() else {
+            return;
+        };
+        let keep = if gesture.current_button() == gdk::BUTTON_PRIMARY {
+            gesture
                 .widget()
                 .and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT))
-                .zip(clock.upgrade())
-                .is_some_and(|(target, clock)| target == clock || target.is_ancestor(&clock));
-            if on_clock {
-                return;
-            }
-        }
-        if let Some(app) = weak_app.upgrade() {
-            calendar::close(&app);
-        }
+                .and_then(|target| {
+                    triggers.iter().find_map(|(button, class)| {
+                        let button = button.upgrade()?;
+                        (target == button || target.is_ancestor(&button)).then_some(*class)
+                    })
+                })
+        } else {
+            None
+        };
+        crate::panel_popup::close_others(&app, keep);
     });
-    window.add_controller(outside_calendar);
+    window.add_controller(outside_popup);
 
     let date_copy = date.clone();
     gtk::glib::timeout_add_local(Duration::from_secs(10), move || {
@@ -413,10 +421,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
     let weak_app = app.downgrade();
     close_popups.connect_activate(move |_, _| {
         if let Some(app) = weak_app.upgrade() {
-            calendar::close(&app);
-            clipboard::close(&app);
-            quick_settings::close(&app);
-            workspace_dialog::close(&app);
+            crate::panel_popup::close_others(&app, None);
         }
     });
     app.add_action(&close_popups);

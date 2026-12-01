@@ -11,7 +11,7 @@ use gtk::{gdk, gio, glib};
 use std::time::Duration;
 
 pub const ACTION: &str = "toggle-calendar";
-const CLASS: &str = "date-menu-window";
+pub(crate) const CLASS: &str = "date-menu-window";
 
 fn label(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::builder()

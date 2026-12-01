@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::rc::Rc;
 
 pub const ACTION: &str = "toggle-clipboard";
-const CLASS: &str = "clipboard-window";
+pub(crate) const CLASS: &str = "clipboard-window";
 const PREVIEW_LIMIT: usize = 25;
 const THUMBNAIL_BYTES: usize = 2 * 1024 * 1024;
 
@@ -445,6 +445,7 @@ pub fn toggle(app: &gtk::Application, monitor: &gdk::Monitor, indicator: Option<
         .title("Clipboard")
         .build();
     window.add_css_class(CLASS);
+    window.add_css_class("panel-popup");
     window.init_layer_shell();
     window.set_namespace(Some("clipboard-popup"));
     window.set_monitor(Some(monitor));
