@@ -763,29 +763,53 @@ fn global_shortcuts(page: &gtk::Box, window: &glib::WeakRef<gtk::ApplicationWind
     });
 }
 
-fn expandable_section(page: &gtk::Box, title: &str) -> gtk::Box {
-    let title = label(title, "prefs-row-title");
-    title.set_margin_top(12);
-    title.set_margin_bottom(12);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.set_margin_start(16);
-    body.set_margin_end(16);
-    body.set_margin_bottom(16);
-    let section = gtk::Expander::builder()
-        .label_widget(&title)
-        .child(&body)
-        .build();
-    section.add_css_class("prefs-group");
-    section.add_css_class("prefs-keyboard-section");
-    page.append(&section);
-    body
-}
+fn section(stack: &gtk::Stack, home: &gtk::Box, id: &'static str, title: &str) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let name = label(title, "prefs-row-title");
+    name.set_hexpand(true);
+    row.append(&name);
+    row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let button = gtk::Button::builder().child(&row).build();
+    for class in ["flat", "prefs-group", "prefs-row", "last"] {
+        button.add_css_class(class);
+    }
+    let weak = stack.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(stack) = weak.upgrade() {
+            stack.set_visible_child_name(id);
+        }
+    });
+    home.append(&button);
 
-pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.add_css_class("prefs-page-body");
+    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    back.set_halign(gtk::Align::Start);
+    back.set_tooltip_text(Some("Back to Keyboard"));
+    back.update_property(&[gtk::accessible::Property::Label("Back to Keyboard")]);
+    let weak = stack.downgrade();
+    back.connect_clicked(move |_| {
+        if let Some(stack) = weak.upgrade() {
+            stack.set_visible_child_name("home");
+        }
+    });
+    page.append(&back);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&page)
+        .build();
+    stack.add_named(&scroll, Some(id));
+    page
+}
+
+pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
+    let stack = gtk::Stack::builder().vhomogeneous(false).build();
+    let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    home.add_css_class("prefs-page-body");
+    stack.add_named(&home, Some("home"));
     let window = window.downgrade();
-    let layout = expandable_section(&page, "Layout");
+    let layout = section(&stack, &home, "layout", "Layout");
     let layouts = group(&layout, "Keyboard Layouts");
     row(&layouts, true).append(&label("Loading keyboard layouts…", "prefs-muted"));
     layout.connect_map({
@@ -824,7 +848,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     input_source(&layout, &sources, &window, "IBus", IBUS, false);
     input_source(&layout, &sources, &window, "Fcitx", FCITX, true);
 
-    let shortcut_section = expandable_section(&page, "Shortcuts");
+    let shortcut_section = section(&stack, &home, "shortcuts", "Shortcuts");
     let shortcuts = gtk::Button::with_label("Show Current Shortcuts");
     shortcuts.add_css_class("prefs-btn");
     shortcuts.set_halign(gtk::Align::Start);
@@ -847,9 +871,5 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     });
     shortcut_section.append(&shortcuts);
     global_shortcuts(&shortcut_section, &window);
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&page)
-        .build()
+    stack
 }
