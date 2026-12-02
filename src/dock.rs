@@ -673,8 +673,40 @@ impl Controller {
                         if crate::launcher::window(&app).is_some() {
                             return;
                         }
-                        if let Some(output) = live.empty_focused_workspace_output(id) {
-                            controller.show_on_output(output.as_deref());
+                        match live.focused_workspace(id) {
+                            Some((output, true)) => controller.show_on_output(output.as_deref()),
+                            Some((_, false)) if !controller.permanent.get() => {
+                                if let Some(window) = standalone(&app) {
+                                    window.close();
+                                } else if controller.external.get() == Some(true) {
+                                    if let Some(bus) = app.dbus_connection() {
+                                        bus.call(
+                                            Some(APP_ID),
+                                            "/io/Astal/Palobar/RustDock",
+                                            "org.gtk.Actions",
+                                            "Activate",
+                                            Some(
+                                                &(
+                                                    "close",
+                                                    Vec::<glib::Variant>::new(),
+                                                    std::collections::HashMap::<
+                                                        String,
+                                                        glib::Variant,
+                                                    >::new(
+                                                    ),
+                                                )
+                                                    .to_variant(),
+                                            ),
+                                            None,
+                                            gio::DBusCallFlags::NO_AUTO_START,
+                                            1000,
+                                            gio::Cancellable::NONE,
+                                            |_| {},
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     },
                 )));
@@ -937,6 +969,14 @@ pub fn run() -> glib::ExitCode {
         }
     }
     let app = gtk::Application::builder().application_id(APP_ID).build();
+    let close = gio::SimpleAction::new("close", None);
+    let weak_app = app.downgrade();
+    close.connect_activate(move |_, _| {
+        if let Some(window) = weak_app.upgrade().and_then(|app| standalone(&app)) {
+            window.close();
+        }
+    });
+    app.add_action(&close);
     app.connect_startup(|_| {
         if let Some(display) = gdk::Display::default() {
             install_style(&display);

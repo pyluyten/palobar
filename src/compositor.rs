@@ -464,21 +464,20 @@ impl Live {
         self.state.borrow().overview_open
     }
 
-    pub(crate) fn empty_focused_workspace_output(&self, id: WorkspaceId) -> Option<Option<String>> {
+    pub(crate) fn focused_workspace(&self, id: WorkspaceId) -> Option<(Option<String>, bool)> {
         let state = self.state.borrow();
-        if state.overview_open
-            || state
-                .windows
-                .iter()
-                .any(|window| window.workspace_id == Some(id))
-        {
+        if state.overview_open {
             return None;
         }
-        state
+        let workspace = state
             .workspaces
             .iter()
-            .find(|workspace| workspace.id == id && workspace.is_focused)
-            .map(|workspace| workspace.output.clone())
+            .find(|workspace| workspace.id == id && workspace.is_focused)?;
+        let empty = !state
+            .windows
+            .iter()
+            .any(|window| window.workspace_id == Some(id));
+        Some((workspace.output.clone(), empty))
     }
 
     fn notify(&self, change: Change) {
