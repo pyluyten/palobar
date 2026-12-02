@@ -1121,10 +1121,13 @@ impl Dnd {
 }
 
 fn power_mode(card: &gtk::Box) {
-    let tile = gtk::MenuButton::builder()
-        .tooltip_text("Power Mode")
-        .build();
-    tile.add_css_class("qs-power-mode");
+    let tile = gtk::Button::builder().hexpand(true).build();
+    tile.add_css_class("qs-toggle-pill");
+    let chevron = icon_button(
+        "pan-down-symbolic",
+        "Select Power Profile",
+        "qs-chevron-btn",
+    );
     let contents = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     contents.append(&gtk::Image::from_icon_name(
         "power-profile-balanced-symbolic",
@@ -1141,18 +1144,17 @@ fn power_mode(card: &gtk::Box) {
     labels.append(&title);
     labels.append(&subtitle);
     contents.append(&labels);
-    contents.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
     tile.set_child(Some(&contents));
-    let popover = gtk::Popover::new();
     let choices = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let status = gtk::Label::new(None);
     status.set_wrap(true);
     status.set_max_width_chars(32);
+    status.set_visible(false);
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    menu.add_css_class("qs-submenu");
+    menu.set_visible(false);
     menu.append(&choices);
     menu.append(&status);
-    popover.set_child(Some(&menu));
-    tile.set_popover(Some(&popover));
 
     let refresh = {
         let (subtitle, choices, status) = (
@@ -1204,22 +1206,27 @@ fn power_mode(card: &gtk::Box) {
                                     profiles.iter().any(|(profile, _)| *profile == id),
                                 );
                                 button.set_sensitive(id != current);
-                                active(&button, id == current);
+                                button.remove_css_class("connected");
+                                if id == current {
+                                    button.add_css_class("connected");
+                                }
                             }
                         }
                         choices.set_sensitive(true);
                         status.set_text(error.as_deref().unwrap_or(""));
+                        status.set_visible(error.is_some());
                     }
                     Err(message) => {
                         subtitle.set_text("Unavailable");
                         status.set_text(&message);
+                        status.set_visible(true);
                     }
                 }
             });
         }
     };
     for &(id, name) in crate::preferences::power::PROFILES {
-        let button = gtk::Button::with_label(name);
+        let (button, _) = labeled_button("power-profile-balanced-symbolic", name, "qs-ap-item");
         button.set_widget_name(id);
         button.set_sensitive(false);
         let refresh = refresh.clone();
@@ -1230,11 +1237,27 @@ fn power_mode(card: &gtk::Box) {
         let refresh = refresh.clone();
         move |_| refresh(None)
     });
-    popover.connect_map(move |_| refresh(None));
+    let toggle = {
+        let (menu, chevron) = (menu.downgrade(), chevron.downgrade());
+        move |_: &gtk::Button| {
+            let (Some(menu), Some(chevron)) = (menu.upgrade(), chevron.upgrade()) else {
+                return;
+            };
+            let show = !menu.is_visible();
+            menu.set_visible(show);
+            active(&chevron, show);
+            if show {
+                refresh(None);
+            }
+        }
+    };
+    tile.connect_clicked(toggle.clone());
+    chevron.connect_clicked(toggle);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    tile.set_hexpand(true);
     row.append(&tile);
+    row.append(&chevron);
     card.append(&row);
+    card.append(&menu);
 }
 
 fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airplane>, Rc<Caffeine>) {
