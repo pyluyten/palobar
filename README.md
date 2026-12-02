@@ -4,17 +4,15 @@ palobar is a cheap clone of GNOME visual style for niri or sway, and a control-c
 
 # Why
 
-GNOME UI is excellent. By far most usual complaint is lack of customization - which is possible to work on. Meantine I felt furstrated regarding young wayland shells. So instead of reinvesting the wheel let's reproduce GNOME basic UI & allow to customize *some* stuff
+GNOME UI is excellent. By far most usual complaint is lack of customization - which is possible to work on. Meantine I felt frustrated regarding wayland shells. So instead of reinvesting the wheel palobar reproduces GNOME basic UI & allow to customize *some* stuff
 
 Key  principles : inform and let the user choose
 
 - no hard dep : runtime dep. Let the user pick these runtime deps or choose other ones (for clipboard, background, lockscreen...).
-
-- analyse running service, no install - like for which portals are running
-
+- analyze running services, no install - like for which portals are running
 - parse compositor config, no change. The user is the one who writes config.
 
-While i want to mimic GNOME, you may put copy same style sheets in [source css folder](/src/css/) in your config folder (XDG CONFIG / palobar) and have fun with it.
+Customization : you may enable disable the top bar or its individual applets (like Cllipboard history, monitoring, systray, ), you may dash to dock or disable dash, & while i want to mimic GNOME, you may put copy style sheets in your config folder (XDG CONFIG / palobar) and have fun with it.
 
 # What
 
@@ -22,7 +20,12 @@ While in niri overview mode, it behaves like gnome. It is also possible to trigg
 
 ![launcher](screenshot/launcher.png)
 
-The control center allows to check or run various services like the GNOME control center, including editing Global Shortcuts.
+A run command bar allows to directly run programs, or run it inside your favourite term, and keep history for it. You may it its history.
+
+The control center allows to check arious services like keyring or ibus/fcitx, and allow to edit non compositor items like Global Shortcuts.
+
+<details>
+<summary>Settings</summary>
 
 + a json will write what is only used by palobar, like 
   + wallpaper setup,
@@ -35,9 +38,6 @@ The control center allows to check or run various services like the GNOME contro
   + live config outputs
   + live config mouse theme
   + switch keyboard layout
-
-<details>
-<summary>Settings</summary>
 
 ![prefs output](screenshot/prefs-10output.png)
 
