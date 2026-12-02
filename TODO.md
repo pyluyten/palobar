@@ -12,7 +12,7 @@ ____
     - [x] battery
     - [x] power profile
     - [x] dark, light
-    - [ ] night mode - meh!
+    - [ ] night mode - meh! not science
     - [ ] vpn
     - [x] screenshot (region)
     - [x] bluetooth
@@ -27,7 +27,9 @@ ____
     - [x] command launcher history edition for V1 (text..)
 * [ ] animations ? = UI feedback
     - [ ] hot corner
-    - [ ] launcher
+    - [x] dock
+    - [x] launcher
+    - ? gnome also animates workspace change but then it is a duplicate?
 
 
 ## about settings
