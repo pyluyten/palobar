@@ -576,11 +576,13 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
     container.append(&launcher.empty);
-    container.append(&grid_row);
+    launcher.filter(query);
+    let animated_grid = crate::animation::slide_up(&grid_row, gtk::Align::Center);
+    animated_grid.set_vexpand(true);
+    container.append(&animated_grid);
     container.append(&launcher.dots);
     container.append(&dock);
     window.set_child(Some(&container));
-    launcher.filter(query);
 
     let click = gtk::GestureClick::new();
     let weak = window.downgrade();

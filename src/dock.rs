@@ -862,33 +862,8 @@ pub(crate) fn register_panel_action(app: &gtk::Application) -> Rc<Controller> {
 }
 
 fn animated_dock(container: &gtk::Box) -> gtk::Box {
-    let (_, width, _, _) = container.measure(gtk::Orientation::Horizontal, -1);
-    let (_, height, _, _) = container.measure(gtk::Orientation::Vertical, width);
-    let reveal = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::SlideUp)
-        .transition_duration(300)
-        .valign(gtk::Align::End)
-        .child(container)
-        .build();
-    // Keep the layer surface at its final size throughout the reveal.
-    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let frame = crate::animation::slide_up(container, gtk::Align::End);
     frame.add_css_class("dock-animation");
-    frame.set_size_request(width, height);
-    frame.set_valign(gtk::Align::Fill);
-    reveal.set_vexpand(true);
-    frame.append(&reveal);
-    let weak_reveal = reveal.downgrade();
-    frame.connect_map(move |frame| {
-        // Start after mapping so GTK can animate between the two states.
-        let reveal = weak_reveal.clone();
-        frame.add_tick_callback(move |_, _| {
-            if let Some(reveal) = reveal.upgrade() {
-                reveal.set_reveal_child(true);
-            }
-            glib::ControlFlow::Break
-        });
-    });
-    frame.connect_unmap(move |_| reveal.set_reveal_child(false));
     frame
 }
 

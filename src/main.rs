@@ -1,3 +1,4 @@
+mod animation;
 mod background;
 mod bar;
 mod calendar;
