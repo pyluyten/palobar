@@ -134,12 +134,38 @@ fn volume_icon() -> &'static str {
     quick_settings::volume_icon(&String::from_utf8_lossy(&output.stdout))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PanelSettings {
+    visible: bool,
+    applets: [bool; PANEL_APPLETS.len()],
+}
+
+pub(crate) const PANEL_APPLETS: [(&str, &str); 5] = [
+    ("workspaces", "Workspaces"),
+    ("calendar", "Calendar"),
+    ("systemTray", "System Tray"),
+    ("clipboard", "Clipboard History"),
+    ("quickSettings", "Quick Settings"),
+];
+
+impl PanelSettings {
+    fn read(file: &gtk::gio::File) -> Option<Self> {
+        let (config, _) = crate::config::read_config(file).ok()?;
+        let panel = &config["panel"];
+        Some(Self {
+            visible: panel["visible"].as_bool().unwrap_or(true),
+            applets: PANEL_APPLETS.map(|(key, _)| panel[key].as_bool().unwrap_or(true)),
+        })
+    }
+}
+
 fn build_bar(
     app: &Application,
     monitor: &gdk::Monitor,
     index: u32,
     notifications: Option<&notifications::Service>,
     tray: Option<&tray::Tray>,
+    settings: PanelSettings,
 ) -> crate::monitoring::View {
     let window = ApplicationWindow::builder()
         .application(app)
@@ -158,158 +184,194 @@ fn build_bar(
     window.set_anchor(Edge::Right, true);
     window.auto_exclusive_zone_enable();
 
+    let [workspaces, calendar, system_tray, clipboard_history, quick] = settings.applets;
     let left = GtkBox::new(Orientation::Horizontal, 8);
     left.add_css_class("panel-left");
-    let workspace_box = GtkBox::new(Orientation::Horizontal, 2);
-    workspace_box.add_css_class("workspaces");
-    left.append(&workspace_box);
-    let fallback = {
-        let (window, workspace_box) = (window.downgrade(), workspace_box.downgrade());
-        move || {
-            let Some(window) = window.upgrade() else {
-                return;
-            };
-            let workspace_box = workspace_box.clone();
-            compositor::observe(&window, move |state, change| {
-                if matches!(
-                    change,
-                    Change::Initial | Change::Workspaces | Change::Disconnected
-                ) {
-                    if let Some(workspace_box) = workspace_box.upgrade() {
-                        refresh_workspace_widgets(&workspace_box, &state.workspaces);
-                    }
-                }
-            });
-        }
-    };
-    let using_wayland = crate::wayland_workspaces::observe(
-        &window,
-        {
-            let workspace_box = workspace_box.downgrade();
-            move |workspaces| {
-                let Some(workspace_box) = workspace_box.upgrade() else {
+    if workspaces {
+        let workspace_box = GtkBox::new(Orientation::Horizontal, 2);
+        workspace_box.add_css_class("workspaces");
+        left.append(&workspace_box);
+        let fallback = {
+            let (window, workspace_box) = (window.downgrade(), workspace_box.downgrade());
+            move || {
+                let Some(window) = window.upgrade() else {
                     return;
                 };
-                workspace_box.add_css_class("wayland-workspaces");
-                clear_workspace_widgets(&workspace_box);
-                for (workspace, activation) in workspaces {
-                    let button = workspace_button(
-                        &workspace.name,
-                        workspace.active,
-                        false,
-                        workspace.urgent,
-                    );
-                    button.set_sensitive(workspace.can_activate);
-                    button.connect_clicked(move |_| activation.activate());
-                    workspace_box.append(&button);
+                let workspace_box = workspace_box.clone();
+                compositor::observe(&window, move |state, change| {
+                    if matches!(
+                        change,
+                        Change::Initial | Change::Workspaces | Change::Disconnected
+                    ) {
+                        if let Some(workspace_box) = workspace_box.upgrade() {
+                            refresh_workspace_widgets(&workspace_box, &state.workspaces);
+                        }
+                    }
+                });
+            }
+        };
+        let using_wayland = crate::wayland_workspaces::observe(
+            &window,
+            {
+                let workspace_box = workspace_box.downgrade();
+                move |workspaces| {
+                    let Some(workspace_box) = workspace_box.upgrade() else {
+                        return;
+                    };
+                    workspace_box.add_css_class("wayland-workspaces");
+                    clear_workspace_widgets(&workspace_box);
+                    for (workspace, activation) in workspaces {
+                        let button = workspace_button(
+                            &workspace.name,
+                            workspace.active,
+                            false,
+                            workspace.urgent,
+                        );
+                        button.set_sensitive(workspace.can_activate);
+                        button.connect_clicked(move |_| activation.activate());
+                        workspace_box.append(&button);
+                    }
+                }
+            },
+            fallback.clone(),
+        );
+        if !using_wayland {
+            fallback();
+        }
+
+        let right_click = GestureClick::new();
+        right_click.set_button(gdk::BUTTON_SECONDARY);
+        right_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        right_click.connect_pressed({
+            let app = app.downgrade();
+            let monitor = monitor.clone();
+            move |gesture, _, _, _| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(app) = app.upgrade() {
+                    workspace_dialog::open(&app, &monitor);
                 }
             }
-        },
-        fallback.clone(),
-    );
-    if !using_wayland {
-        fallback();
-    }
-
-    let right_click = GestureClick::new();
-    right_click.set_button(gdk::BUTTON_SECONDARY);
-    right_click.set_propagation_phase(gtk::PropagationPhase::Capture);
-    right_click.connect_pressed({
-        let app = app.downgrade();
-        let monitor = monitor.clone();
-        move |gesture, _, _, _| {
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(app) = app.upgrade() {
-                workspace_dialog::open(&app, &monitor);
-            }
-        }
-    });
-    workspace_box.add_controller(right_click);
-
-    let scroll = EventControllerScroll::new(
-        gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
-    );
-    scroll.connect_scroll(|_, _, dy| {
-        if dy == 0.0 {
-            return gtk::glib::Propagation::Proceed;
-        }
-        compositor::dispatch(if dy < 0.0 {
-            Action::PreviousWorkspace
-        } else {
-            Action::NextWorkspace
         });
-        gtk::glib::Propagation::Stop
-    });
-    workspace_box.add_controller(scroll);
+        workspace_box.add_controller(right_click);
 
-    let clock = Button::new();
-    clock.add_css_class("panel-button");
-    clock.add_css_class("clock-button");
-    clock.set_tooltip_text(Some("Calendar and Notifications"));
-    let clock_content = GtkBox::new(Orientation::Horizontal, 12);
-    let badge = Label::new(None);
-    badge.add_css_class("notif-badge");
-    badge.set_visible(false);
-    if let Some(notifications) = notifications {
-        notifications.add_badge(&badge);
+        let scroll = EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE,
+        );
+        scroll.connect_scroll(|_, _, dy| {
+            if dy == 0.0 {
+                return gtk::glib::Propagation::Proceed;
+            }
+            compositor::dispatch(if dy < 0.0 {
+                Action::PreviousWorkspace
+            } else {
+                Action::NextWorkspace
+            });
+            gtk::glib::Propagation::Stop
+        });
+        workspace_box.add_controller(scroll);
     }
-    let date = Label::new(Some(&format_date()));
-    clock_content.append(&badge);
-    clock_content.append(&date);
-    clock.set_child(Some(&clock_content));
-    let weak_app = app.downgrade();
-    let target_monitor = monitor.clone();
-    clock.connect_clicked(move |button| {
-        if let Some(app) = weak_app.upgrade() {
-            calendar::toggle(&app, &target_monitor, Some(button));
+    let clock = calendar.then(|| {
+        let clock = Button::new();
+        clock.add_css_class("panel-button");
+        clock.add_css_class("clock-button");
+        clock.set_tooltip_text(Some("Calendar and Notifications"));
+        let clock_content = GtkBox::new(Orientation::Horizontal, 12);
+        let badge = Label::new(None);
+        badge.add_css_class("notif-badge");
+        badge.set_visible(false);
+        if let Some(notifications) = notifications {
+            notifications.add_badge(&badge);
         }
-    });
+        let date = Label::new(Some(&format_date()));
+        let timer = gtk::glib::timeout_add_local(Duration::from_secs(10), {
+            let date = date.clone();
+            move || {
+                date.set_text(&format_date());
+                gtk::glib::ControlFlow::Continue
+            }
+        });
+        let timer = std::cell::Cell::new(Some(timer));
+        window.connect_unrealize(move |_| {
+            if let Some(timer) = timer.take() {
+                timer.remove();
+            }
+        });
+        clock_content.append(&badge);
+        clock_content.append(&date);
+        clock.set_child(Some(&clock_content));
+        let weak_app = app.downgrade();
+        let target_monitor = monitor.clone();
+        clock.connect_clicked(move |button| {
+            if let Some(app) = weak_app.upgrade() {
+                calendar::toggle(&app, &target_monitor, Some(button));
+            }
+        });
 
+        clock
+    });
     let right = GtkBox::new(Orientation::Horizontal, 4);
     right.add_css_class("panel-right");
-    let clipboard = Button::builder()
-        .tooltip_text("Clipboard History")
-        .child(&system_indicator_image("edit-paste-symbolic"))
-        .build();
-    clipboard.add_css_class("panel-button");
-    clipboard.add_css_class("clipboard-button");
-    let system_menu = Button::new();
-    system_menu.add_css_class("panel-button");
-    system_menu.add_css_class("system-menu-button");
-    system_menu.set_tooltip_text(Some("Quick Settings"));
-    let indicators = GtkBox::new(Orientation::Horizontal, 8);
-    let network = system_indicator_image(&network_icon());
-    let volume = system_indicator_image(&volume_icon());
-    let session = system_indicator_image("system-shutdown-symbolic");
-    indicators.append(&network);
-    indicators.append(&volume);
-    indicators.append(&session);
-    system_menu.set_child(Some(&indicators));
-    let weak_app = app.downgrade();
-    let target_monitor = monitor.clone();
-    system_menu.connect_clicked(move |button| {
-        if let Some(app) = weak_app.upgrade() {
-            quick_settings::toggle(&app, &target_monitor, Some(button));
+    if system_tray {
+        if let Some(tray) = tray {
+            right.append(&tray.widget());
         }
+    }
+    let clipboard = clipboard_history.then(|| {
+        let clipboard = Button::builder()
+            .tooltip_text("Clipboard History")
+            .child(&system_indicator_image("edit-paste-symbolic"))
+            .build();
+        clipboard.add_css_class("panel-button");
+        clipboard.add_css_class("clipboard-button");
+        let weak_app = app.downgrade();
+        let target_monitor = monitor.clone();
+        clipboard.connect_clicked(move |button| {
+            if let Some(app) = weak_app.upgrade() {
+                clipboard::toggle(&app, &target_monitor, Some(button));
+            }
+        });
+        right.append(&clipboard);
+        clipboard
     });
-    let weak_app = app.downgrade();
-    let target_monitor = monitor.clone();
-    clipboard.connect_clicked(move |button| {
-        if let Some(app) = weak_app.upgrade() {
-            clipboard::toggle(&app, &target_monitor, Some(button));
-        }
+    let system_menu = quick.then(|| {
+        let system_menu = Button::new();
+        system_menu.add_css_class("panel-button");
+        system_menu.add_css_class("system-menu-button");
+        system_menu.set_tooltip_text(Some("Quick Settings"));
+        let indicators = GtkBox::new(Orientation::Horizontal, 8);
+        let network = system_indicator_image(&network_icon());
+        let volume = system_indicator_image(&volume_icon());
+        let session = system_indicator_image("system-shutdown-symbolic");
+        indicators.append(&network);
+        indicators.append(&volume);
+        indicators.append(&session);
+        system_menu.set_child(Some(&indicators));
+        let weak_app = app.downgrade();
+        let target_monitor = monitor.clone();
+        system_menu.connect_clicked(move |button| {
+            if let Some(app) = weak_app.upgrade() {
+                quick_settings::toggle(&app, &target_monitor, Some(button));
+            }
+        });
+        let timer = gtk::glib::timeout_add_local(Duration::from_secs(4), move || {
+            network.set_icon_name(Some(network_icon()));
+            volume.set_icon_name(Some(volume_icon()));
+            gtk::glib::ControlFlow::Continue
+        });
+        let timer = std::cell::Cell::new(Some(timer));
+        window.connect_unrealize(move |_| {
+            if let Some(timer) = timer.take() {
+                timer.remove();
+            }
+        });
+        right.append(&system_menu);
+        system_menu
     });
     let view = crate::monitoring::View::new(&right);
-    if let Some(tray) = tray {
-        right.append(&tray.widget());
-    }
-    right.append(&clipboard);
-    right.append(&system_menu);
-
     let center = CenterBox::new();
     center.add_css_class("panel");
     center.set_start_widget(Some(&left));
-    center.set_center_widget(Some(&clock));
+    center.set_center_widget(clock.as_ref());
     center.set_end_widget(Some(&right));
     window.set_child(Some(&center));
 
@@ -319,9 +381,12 @@ fn build_bar(
         .build();
     let weak_app = app.downgrade();
     let triggers = [
-        (clock.downgrade(), calendar::CLASS),
-        (system_menu.downgrade(), quick_settings::CLASS),
-        (clipboard.downgrade(), clipboard::CLASS),
+        (clock.as_ref().map(Button::downgrade), calendar::CLASS),
+        (
+            system_menu.as_ref().map(Button::downgrade),
+            quick_settings::CLASS,
+        ),
+        (clipboard.as_ref().map(Button::downgrade), clipboard::CLASS),
     ];
     outside_popup.connect_pressed(move |gesture, _, x, y| {
         let Some(app) = weak_app.upgrade() else {
@@ -333,7 +398,7 @@ fn build_bar(
                 .and_then(|window| window.pick(x, y, gtk::PickFlags::DEFAULT))
                 .and_then(|target| {
                     triggers.iter().find_map(|(button, class)| {
-                        let button = button.upgrade()?;
+                        let button = button.as_ref()?.upgrade()?;
                         (target == button || target.is_ancestor(&button)).then_some(*class)
                     })
                 })
@@ -344,25 +409,12 @@ fn build_bar(
     });
     window.add_controller(outside_popup);
 
-    let date_copy = date.clone();
-    gtk::glib::timeout_add_local(Duration::from_secs(10), move || {
-        date_copy.set_text(&format_date());
-        gtk::glib::ControlFlow::Continue
-    });
-
-    let network_copy = network.clone();
-    let volume_copy = volume.clone();
-    gtk::glib::timeout_add_local(Duration::from_secs(4), move || {
-        network_copy.set_icon_name(Some(network_icon()));
-        volume_copy.set_icon_name(Some(volume_icon()));
-        gtk::glib::ControlFlow::Continue
-    });
-
     let keys = EventControllerKey::new();
-    let window_copy = window.clone();
-    keys.connect_key_pressed(move |_, key, _, _| {
+    keys.connect_key_pressed(|controller, key, _, _| {
         if key == gdk::Key::Escape {
-            window_copy.close();
+            if let Some(window) = controller.widget().and_downcast::<ApplicationWindow>() {
+                window.close();
+            }
             return gtk::glib::Propagation::Stop;
         }
         gtk::glib::Propagation::Proceed
@@ -414,12 +466,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             let _ = tray.set(service);
         }
     });
+    let started = std::cell::Cell::new(false);
     app.connect_activate(move |app| {
-        if app
-            .windows()
-            .iter()
-            .any(|window| window.has_css_class("panel-window"))
-        {
+        if started.replace(true) {
             return;
         }
         let Some(display) = gdk::Display::default() else {
@@ -448,30 +497,79 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         if session {
             crate::session_services::start(app);
         }
-        let tray = tray.get().and_then(Option::as_ref);
-        let monitors = display.monitors();
-        let mut monitoring_views = Vec::new();
-        for index in 0..monitors.n_items() {
-            let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() else {
-                continue;
-            };
-            monitoring_views.push(build_bar(
-                app,
-                &monitor,
-                index,
-                notifications.as_deref(),
-                tray,
-            ));
+        dock.watch_workspace_focus(app);
+        let directory = gtk::glib::user_config_dir().join("palobar");
+        let file = gtk::gio::File::for_path(directory.join("config.json"));
+        let previous = std::cell::Cell::new(None);
+        let refresh = {
+            let tray = tray.clone();
+            let app = app.downgrade();
+            move || {
+                let Some(app) = app.upgrade() else { return };
+                let settings =
+                    PanelSettings::read(&file)
+                        .or(previous.get())
+                        .unwrap_or(PanelSettings {
+                            visible: true,
+                            applets: [true; PANEL_APPLETS.len()],
+                        });
+                if previous.replace(Some(settings)) == Some(settings) {
+                    return;
+                }
+                crate::panel_popup::close_others(&app, None);
+                for window in app.windows() {
+                    if window.has_css_class("panel-window") {
+                        window.destroy();
+                    }
+                }
+                if !settings.visible {
+                    return;
+                }
+                let tray = tray.get().and_then(Option::as_ref);
+                let monitors = display.monitors();
+                let mut views = Vec::new();
+                for index in 0..monitors.n_items() {
+                    if let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() {
+                        views.push(build_bar(
+                            &app,
+                            &monitor,
+                            index,
+                            notifications.as_deref(),
+                            tray,
+                            settings,
+                        ));
+                    }
+                }
+                crate::monitoring::start(views);
+            }
+        };
+        refresh();
+        match std::fs::create_dir_all(&directory)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                gtk::gio::File::for_path(directory)
+                    .monitor_directory(
+                        gtk::gio::FileMonitorFlags::WATCH_MOVES,
+                        gtk::gio::Cancellable::NONE,
+                    )
+                    .map_err(|error| error.to_string())
+            }) {
+            Ok(monitor) => {
+                monitor.connect_changed(move |_, file, other, _| {
+                    let is_config = |file: &gtk::gio::File| {
+                        file.basename()
+                            .is_some_and(|name| name == std::path::Path::new("config.json"))
+                    };
+                    if is_config(file) || other.is_some_and(is_config) {
+                        refresh();
+                    }
+                });
+                app.connect_shutdown(move |_| {
+                    monitor.cancel();
+                });
+            }
+            Err(error) => eprintln!("[panel] Could not watch configuration: {error}"),
         }
-        if let Some(window) = app
-            .windows()
-            .into_iter()
-            .find(|window| window.has_css_class("panel-window"))
-            .and_downcast::<ApplicationWindow>()
-        {
-            dock.watch_workspace_focus(&window);
-        }
-        crate::monitoring::start(monitoring_views);
     });
     if session {
         if let Err(error) = app.register(gtk::gio::Cancellable::NONE) {
@@ -493,6 +591,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             gtk::glib::ControlFlow::Continue
         })
     });
+    let _hold = app.hold();
     let status = app.run_with_args::<&str>(&[]);
     for signal in signals {
         signal.remove();

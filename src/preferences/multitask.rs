@@ -96,24 +96,328 @@ fn dock_setting(page: &gtk::Box) {
     });
 }
 
-pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    page.add_css_class("prefs-page-body");
-    dock_setting(&page);
-    let panel = gtk::Expander::builder().label("Panel").build();
-    panel.add_css_class("prefs-group");
-    panel.add_css_class("prefs-keyboard-section");
-    let controls = crate::monitoring::controls();
-    controls.set_margin_start(16);
-    controls.set_margin_end(16);
-    controls.set_margin_bottom(12);
-    let panel_settings = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let monitoring = label("Monitoring", "prefs-group-title");
-    monitoring.set_margin_start(16);
-    panel_settings.append(&monitoring);
-    panel_settings.append(&controls);
-    panel.set_child(Some(&panel_settings));
-    page.append(&panel);
+pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
+    let stack = gtk::Stack::builder().vhomogeneous(false).build();
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("prefs-group");
+    let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    home.add_css_class("prefs-page-body");
+    home.append(&menu);
+    stack.add_named(&home, Some("home"));
+
+    for (id, title, icon) in [
+        ("compositor", "Window Manager", "window-new-symbolic"),
+        ("shell", "Shell (Palobar)", "open-menu-symbolic"),
+    ] {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.append(&gtk::Image::from_icon_name(icon));
+        let title = label(title, "prefs-row-title");
+        title.set_hexpand(true);
+        row.append(&title);
+        row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class("flat");
+        button.add_css_class("prefs-row");
+        if id == "shell" {
+            button.add_css_class("last");
+        }
+        let weak = stack.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(stack) = weak.upgrade() {
+                stack.set_visible_child_name(id);
+            }
+        });
+        menu.append(&button);
+
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        page.add_css_class("prefs-page-body");
+        let back = gtk::Button::from_icon_name("go-previous-symbolic");
+        back.set_tooltip_text(Some("Back to Multitask"));
+        back.update_property(&[gtk::accessible::Property::Label("Back to Multitask")]);
+        back.set_halign(gtk::Align::Start);
+        let weak = stack.downgrade();
+        back.connect_clicked(move |_| {
+            if let Some(stack) = weak.upgrade() {
+                stack.set_visible_child_name("home");
+            }
+        });
+        page.append(&back);
+        if id == "compositor" {
+            compositor_settings(&page, window);
+            stack.add_named(&page, Some(id));
+        } else {
+            shell_settings(&page);
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&page)
+                .build();
+            stack.add_named(&scroll, Some(id));
+        }
+    }
+    stack.set_visible_child_name("home");
+    stack
+}
+
+fn shell_settings(page: &gtk::Box) {
+    dock_setting(page);
+    page.append(&label("Panel", "prefs-group-title"));
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    options.add_css_class("prefs-group");
+    let (main_row, main) = panel_switch("Keep Panel Visible", true);
+    main_row.add_css_class("prefs-group");
+    main_row.set_margin_bottom(4);
+    page.append(&main_row);
+    let mut switches = vec![("visible", false, main.clone())];
+    for (key, title) in crate::bar::PANEL_APPLETS {
+        let (row, toggle) = panel_switch(title, false);
+        options.append(&row);
+        switches.push((key, false, toggle));
+    }
+    for (index, ((key, _, _), title)) in crate::monitoring::METRICS
+        .into_iter()
+        .zip([
+            "Monitoring: CPU",
+            "Monitoring: RAM",
+            "Monitoring: Upload",
+            "Monitoring: Download",
+        ])
+        .enumerate()
+    {
+        let (row, toggle) = panel_switch(title, index + 1 == crate::monitoring::METRICS.len());
+        options.append(&row);
+        switches.push((key, true, toggle));
+    }
+    page.append(&options);
+    let status = label("", "error");
+    status.set_visible(false);
+    page.append(&status);
+
+    main.bind_property("active", &options, "sensitive")
+        .sync_create()
+        .build();
+    system_monitor_setting(page);
+
+    let syncing = Rc::new(Cell::new(false));
+    let directory = glib::user_config_dir().join("palobar");
+    let file = gio::File::for_path(directory.join("config.json"));
+    for (key, monitoring, toggle) in &switches {
+        let (key, monitoring) = (*key, *monitoring);
+        let (directory, file, status, syncing) = (
+            directory.clone(),
+            file.clone(),
+            status.downgrade(),
+            syncing.clone(),
+        );
+        toggle.connect_active_notify(move |toggle| {
+            if syncing.get() {
+                return;
+            }
+            let active = toggle.is_active();
+            let result = (|| {
+                std::fs::create_dir_all(&directory)?;
+                update_config(&file, |config| {
+                    let panel = &mut config["panel"];
+                    if panel.is_null() {
+                        *panel = serde_json::json!({});
+                    }
+                    let panel = panel
+                        .as_object_mut()
+                        .ok_or("Panel settings must be an object.")?;
+                    let target = if monitoring {
+                        let group = panel
+                            .entry("monitoring")
+                            .or_insert_with(|| serde_json::json!({}));
+                        group
+                            .as_object_mut()
+                            .ok_or("Monitoring settings must be an object.")?
+                    } else {
+                        panel
+                    };
+                    target.insert(key.into(), active.into());
+                    Ok(true)
+                })
+            })();
+            if result.is_err() {
+                syncing.set(true);
+                toggle.set_active(!active);
+                syncing.set(false);
+            }
+            if let Some(status) = status.upgrade() {
+                status.set_visible(result.is_err());
+                if let Err(error) = result {
+                    status.set_text(&format!("Could not save panel settings. {error}"));
+                }
+            }
+        });
+    }
+    page.connect_map(move |_| {
+        syncing.set(true);
+        match read_config(&file) {
+            Ok((config, _)) => {
+                let panel = &config["panel"];
+                for (key, monitoring, toggle) in &switches {
+                    let settings = if *monitoring {
+                        &panel["monitoring"]
+                    } else {
+                        panel
+                    };
+                    toggle.set_active(settings[key].as_bool().unwrap_or(true));
+                    toggle.set_sensitive(true);
+                }
+                status.set_visible(false);
+            }
+            Err(error) => {
+                for (_, _, toggle) in &switches {
+                    toggle.set_sensitive(false);
+                }
+                status.set_text(&format!("Could not read panel settings. {error}"));
+                status.set_visible(true);
+            }
+        }
+        syncing.set(false);
+    });
+}
+
+fn system_monitor_setting(page: &gtk::Box) {
+    use crate::monitoring::{system_monitor_command, COMMAND_KEY, DEFAULT_COMMAND};
+
+    const TITLE: &str = "System Monitor Command";
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for class in ["prefs-group", "prefs-row", "last"] {
+        row.add_css_class(class);
+    }
+    row.append(&label(TITLE, "prefs-row-title"));
+    let entry = gtk::Entry::builder()
+        .placeholder_text(DEFAULT_COMMAND)
+        .hexpand(true)
+        .build();
+    entry.update_property(&[gtk::accessible::Property::Label(TITLE)]);
+    let save = gtk::Button::with_label("Save");
+    save.add_css_class("prefs-btn");
+    let input = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    input.append(&entry);
+    input.append(&save);
+    row.append(&input);
+    let status = label("", "prefs-muted");
+    status.set_visible(false);
+    row.append(&status);
+    page.append(&row);
+
+    let directory = glib::user_config_dir().join("palobar");
+    let file = gio::File::for_path(directory.join("config.json"));
+    page.connect_map({
+        let (entry, status, file) = (entry.clone(), status.clone(), file.clone());
+        move |_| match read_config(&file) {
+            Ok((config, _)) => {
+                entry.set_text(system_monitor_command(&config));
+                status.set_visible(false);
+            }
+            Err(error) => {
+                status.set_text(&format!("Could not read the monitor command. {error}"));
+                status.set_visible(true);
+            }
+        }
+    });
+    let store = {
+        let status = status.downgrade();
+        move |entry: &gtk::Entry| {
+            let text = entry.text();
+            let command = text.trim();
+            let result = (|| {
+                if !command.is_empty() {
+                    glib::shell_parse_argv(command)?;
+                }
+                std::fs::create_dir_all(&directory)?;
+                update_config(&file, |config| {
+                    let panel = &mut config["panel"];
+                    if panel.is_null() {
+                        *panel = serde_json::json!({});
+                    }
+                    let panel = panel
+                        .as_object_mut()
+                        .ok_or("Panel settings must be an object.")?;
+                    if command.is_empty() {
+                        return Ok(panel.remove(COMMAND_KEY).is_some());
+                    }
+                    panel.insert(COMMAND_KEY.into(), command.into());
+                    Ok(true)
+                })
+            })();
+            if let Some(status) = status.upgrade() {
+                match result {
+                    Ok(()) => status.set_text("Saved."),
+                    Err(error) => {
+                        status.set_text(&format!("Could not save the monitor command. {error}"))
+                    }
+                }
+                status.set_visible(true);
+            }
+        }
+    };
+    entry.connect_activate(store.clone());
+    let entry = entry.downgrade();
+    save.connect_clicked(move |_| {
+        if let Some(entry) = entry.upgrade() {
+            store(&entry);
+        }
+    });
+}
+
+fn panel_switch(title: &str, last: bool) -> (gtk::Box, gtk::Switch) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.add_css_class("prefs-row");
+    if last {
+        row.add_css_class("last");
+    }
+    let name = label(title, "prefs-row-title");
+    name.set_hexpand(true);
+    row.append(&name);
+    let toggle = gtk::Switch::builder().valign(gtk::Align::Center).build();
+    toggle.update_property(&[gtk::accessible::Property::Label(title)]);
+    row.append(&toggle);
+    (row, toggle)
+}
+
+fn compositor_settings(page: &gtk::Box, window: &gtk::ApplicationWindow) {
+    let info = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    info.add_css_class("prefs-group");
+    info.add_css_class("prefs-row");
+    info.add_css_class("last");
+    let support = label("", "prefs-row-title");
+    let details = label("", "prefs-muted");
+    details.set_selectable(true);
+    info.append(&support);
+    info.append(&details);
+    page.append(&info);
+    let checking = Rc::new(Cell::new(false));
+    page.connect_map(move |_| {
+        if checking.get() {
+            return;
+        }
+        let Some(kind) = compositor::detected_kind() else {
+            support.set_text("No supported window manager detected.");
+            details.set_text("");
+            return;
+        };
+        support.set_text("Your window manager is supported.");
+        details.set_text(kind.name());
+        checking.set(true);
+        let checking = checking.clone();
+        let details = details.downgrade();
+        glib::spawn_future_local(async move {
+            let version = compositor::query(|backend| backend.version()).await;
+            checking.set(false);
+            if let Some(details) = details.upgrade() {
+                let version = version.ok().filter(|version| !version.is_empty());
+                details.set_text(&format!(
+                    "Compositor    {}\nCompositor Version    {}",
+                    kind.name(),
+                    version.as_deref().unwrap_or("Unavailable"),
+                ));
+            }
+        });
+    });
+
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let title = label("Compositor Configuration", "prefs-group-title");
     title.set_hexpand(true);
@@ -251,5 +555,4 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Box {
             }
         });
     });
-    page
 }

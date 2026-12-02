@@ -5,12 +5,31 @@ use std::cell::Cell;
 use std::fs;
 use std::time::{Duration, Instant};
 
-const METRICS: [(&str, &str, &str); 4] = [
+pub(crate) const METRICS: [(&str, &str, &str); 4] = [
     ("cpu", "CPU", "computer-symbolic"),
     ("memory", "Memory", "drive-harddisk-solidstate-symbolic"),
     ("upload", "Upload", "go-up-symbolic"),
     ("download", "Download", "go-down-symbolic"),
 ];
+
+pub(crate) const DEFAULT_COMMAND: &str = "gnome-system-monitor";
+pub(crate) const COMMAND_KEY: &str = "systemMonitorCommand";
+
+pub(crate) fn system_monitor_command(config: &serde_json::Value) -> &str {
+    config["panel"][COMMAND_KEY]
+        .as_str()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .unwrap_or(DEFAULT_COMMAND)
+}
+
+fn launch_system_monitor() -> Result<(), Box<dyn std::error::Error>> {
+    let (config, _) = read_config(&config_file())?;
+    let args = glib::shell_parse_argv(system_monitor_command(&config))?;
+    let args: Vec<_> = args.iter().map(|arg| arg.as_os_str()).collect();
+    gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE)?;
+    Ok(())
+}
 
 fn config_file() -> gio::File {
     gio::File::for_path(glib::user_config_dir().join("palobar/config.json"))
@@ -134,11 +153,33 @@ impl View {
             parent.prepend(&button);
             applet
         });
-        for (index, (row, value)) in applet.rows.iter().enumerate() {
-            if let (Some(row), Some(value)) = (row.upgrade(), value.upgrade()) {
-                row.set_visible(show[index]);
-                if show[index] && value.text() != values[index] {
-                    value.set_text(&values[index]);
+        let Some(indicators) = applet.indicators.upgrade() else {
+            return;
+        };
+        let mut previous = None;
+        for (index, row) in applet.rows.iter_mut().enumerate() {
+            if !show[index] {
+                if let Some(widget) = row.take().and_then(|(widget, _)| widget.upgrade()) {
+                    indicators.remove(&widget);
+                }
+                continue;
+            }
+            if row.is_none() {
+                let (_, name, symbol) = METRICS[index];
+                let widget = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                widget.set_tooltip_text(Some(name));
+                widget.append(&icon(symbol));
+                let value = gtk::Label::new(None);
+                widget.append(&value);
+                indicators.insert_child_after(&widget, previous.as_ref());
+                *row = Some((widget.downgrade(), value.downgrade()));
+            }
+            if let Some((widget, value)) = row {
+                previous = widget.upgrade();
+                if let Some(value) = value.upgrade() {
+                    if value.text() != values[index] {
+                        value.set_text(&values[index]);
+                    }
                 }
             }
         }
@@ -147,7 +188,8 @@ impl View {
 
 struct Applet {
     button: glib::WeakRef<gtk::MenuButton>,
-    rows: [(glib::WeakRef<gtk::Box>, glib::WeakRef<gtk::Label>); 4],
+    indicators: glib::WeakRef<gtk::Box>,
+    rows: [Option<(glib::WeakRef<gtk::Box>, glib::WeakRef<gtk::Label>)>; 4],
 }
 
 fn icon(name: &str) -> gtk::Image {
@@ -162,16 +204,6 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
         .build();
     button.add_css_class("monitoring-button");
     let indicators = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let rows = METRICS.map(|(_, name, symbol)| {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        row.set_tooltip_text(Some(name));
-        row.set_visible(false);
-        row.append(&icon(symbol));
-        let value = gtk::Label::new(Some("—"));
-        row.append(&value);
-        indicators.append(&row);
-        (row.downgrade(), value.downgrade())
-    });
     button.set_child(Some(&indicators));
 
     let popover = gtk::Popover::new();
@@ -195,10 +227,7 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
     open.connect_clicked({
         let (popover, error) = (popover.downgrade(), error.downgrade());
         move |_| {
-            let result = gio::Subprocess::newv(
-                &[std::ffi::OsStr::new("gnome-system-monitor")],
-                gio::SubprocessFlags::NONE,
-            );
+            let result = launch_system_monitor();
             if let Some(error) = error.upgrade() {
                 error.set_visible(result.is_err());
                 if let Err(message) = result {
@@ -217,7 +246,8 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
     button.set_popover(Some(&popover));
     let applet = Applet {
         button: button.downgrade(),
-        rows,
+        indicators: indicators.downgrade(),
+        rows: Default::default(),
     };
     (button, applet)
 }

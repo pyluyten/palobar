@@ -411,7 +411,9 @@ impl Tray {
     pub fn widget(&self) -> GtkBox {
         let container = GtkBox::new(Orientation::Horizontal, 2);
         container.set_visible(false);
-        self.views.borrow_mut().push(View {
+        let mut views = self.views.borrow_mut();
+        views.retain(|view| view.container.upgrade().is_some());
+        views.push(View {
             container: container.downgrade(),
             items: HashMap::new(),
         });

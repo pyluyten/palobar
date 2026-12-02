@@ -547,6 +547,15 @@ pub(crate) fn observe(
     window: &gtk::ApplicationWindow,
     callback: impl Fn(&State, Change) + 'static,
 ) {
+    let observation = RefCell::new(Some(observe_session(callback)));
+    window.connect_unrealize(move |_| {
+        observation.take();
+    });
+}
+
+pub(crate) fn observe_session(
+    callback: impl Fn(&State, Change) + 'static,
+) -> (Rc<Live>, Rc<Observer>) {
     let live = live();
     let callback: Rc<Observer> = Rc::new(callback);
     callback(&live.state.borrow(), Change::Initial);
@@ -554,8 +563,5 @@ pub(crate) fn observe(
     observers.retain(|observer| observer.strong_count() != 0);
     observers.push(Rc::downgrade(&callback));
     drop(observers);
-    let observation = RefCell::new(Some((live, callback)));
-    window.connect_unrealize(move |_| {
-        observation.take();
-    });
+    (live, callback)
 }

@@ -626,12 +626,12 @@ impl Controller {
         }
     }
 
-    pub(crate) fn watch_workspace_focus(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
+    pub(crate) fn watch_workspace_focus(self: &Rc<Self>, app: &gtk::Application) {
         let focused = Cell::new(None::<WorkspaceId>);
         let pending = Rc::new(Cell::new(None::<glib::SourceId>));
         let controller = Rc::downgrade(self);
         let live = compositor::live();
-        compositor::observe(window, {
+        let observation = RefCell::new(Some(compositor::observe_session({
             let live = Rc::downgrade(&live);
             let pending = pending.clone();
             move |state, change| {
@@ -711,8 +711,9 @@ impl Controller {
                     },
                 )));
             }
-        });
-        window.connect_unrealize(move |_| {
+        })));
+        app.connect_shutdown(move |_| {
+            observation.take();
             if let Some(source) = pending.take() {
                 source.remove();
             }
