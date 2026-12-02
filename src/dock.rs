@@ -563,31 +563,7 @@ fn build_standalone(
     window.set_keyboard_mode(KeyboardMode::OnDemand);
     window.set_margin(Edge::Bottom, 24);
     let container = dock_contents(&window, ApplicationsButton::Show);
-    let (_, width, _, _) = container.measure(gtk::Orientation::Horizontal, -1);
-    let (_, height, _, _) = container.measure(gtk::Orientation::Vertical, width);
-    let reveal = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::SlideUp)
-        .transition_duration(300)
-        .valign(gtk::Align::End)
-        .child(&container)
-        .build();
-    // Keep the layer surface at its final size throughout the reveal.
-    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    frame.set_size_request(width, height);
-    frame.set_valign(gtk::Align::Fill);
-    reveal.set_vexpand(true);
-    frame.append(&reveal);
-    window.set_child(Some(&frame));
-    window.connect_map(move |window| {
-        // Start after mapping so GTK can animate between the two states.
-        let reveal = reveal.downgrade();
-        window.add_tick_callback(move |_, _| {
-            if let Some(reveal) = reveal.upgrade() {
-                reveal.set_reveal_child(true);
-            }
-            glib::ControlFlow::Break
-        });
-    });
+    window.set_child(Some(&animated_dock(&container)));
 
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(|controller, key, _, _| {
@@ -885,12 +861,43 @@ pub(crate) fn register_panel_action(app: &gtk::Application) -> Rc<Controller> {
     controller
 }
 
+fn animated_dock(container: &gtk::Box) -> gtk::Box {
+    let (_, width, _, _) = container.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = container.measure(gtk::Orientation::Vertical, width);
+    let reveal = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .transition_duration(300)
+        .valign(gtk::Align::End)
+        .child(container)
+        .build();
+    // Keep the layer surface at its final size throughout the reveal.
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    frame.add_css_class("dock-animation");
+    frame.set_size_request(width, height);
+    frame.set_valign(gtk::Align::Fill);
+    reveal.set_vexpand(true);
+    frame.append(&reveal);
+    let weak_reveal = reveal.downgrade();
+    frame.connect_map(move |frame| {
+        // Start after mapping so GTK can animate between the two states.
+        let reveal = weak_reveal.clone();
+        frame.add_tick_callback(move |_, _| {
+            if let Some(reveal) = reveal.upgrade() {
+                reveal.set_reveal_child(true);
+            }
+            glib::ControlFlow::Break
+        });
+    });
+    frame.connect_unmap(move |_| reveal.set_reveal_child(false));
+    frame
+}
+
 pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton) -> gtk::Box {
     let Some(action) = window
         .application()
         .and_then(|app| app.lookup_action(ACTION))
     else {
-        return dock_contents(window, applications);
+        return animated_dock(&dock_contents(window, applications));
     };
     let wrapper = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     wrapper.set_visible(false);
@@ -898,7 +905,10 @@ pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton)
     wrapper.connect_visible_notify(move |wrapper| {
         if wrapper.get_visible() && wrapper.first_child().is_none() {
             if let Some(window) = window.upgrade() {
-                wrapper.append(&dock_contents(&window, applications.clone()));
+                wrapper.append(&animated_dock(&dock_contents(
+                    &window,
+                    applications.clone(),
+                )));
             }
         }
     });

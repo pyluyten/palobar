@@ -14,8 +14,8 @@ window.standalone-dock {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
 }
 
-/* The standalone surface clips shadows outside the animated dock. */
-.standalone-dock .dock {
+/* The reveal clips shadows outside the animated dock. */
+.dock-animation .dock {
   box-shadow: none;
 }
 
