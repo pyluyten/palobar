@@ -1,5 +1,6 @@
 window.standalone-dock {
   background: transparent;
+  box-shadow: none;
   color: #f6f5f4;
   font-family: "Cantarell", "Inter", sans-serif;
   font-size: 13.5px;
@@ -11,6 +12,11 @@ window.standalone-dock {
   border-radius: 33px;
   padding: 12px 21px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+/* The standalone surface clips shadows outside the animated dock. */
+.standalone-dock .dock {
+  box-shadow: none;
 }
 
 .dock-menu > contents,

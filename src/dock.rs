@@ -563,7 +563,31 @@ fn build_standalone(
     window.set_keyboard_mode(KeyboardMode::OnDemand);
     window.set_margin(Edge::Bottom, 24);
     let container = dock_contents(&window, ApplicationsButton::Show);
-    window.set_child(Some(&container));
+    let (_, width, _, _) = container.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = container.measure(gtk::Orientation::Vertical, width);
+    let reveal = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideUp)
+        .transition_duration(300)
+        .valign(gtk::Align::End)
+        .child(&container)
+        .build();
+    // Keep the layer surface at its final size throughout the reveal.
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    frame.set_size_request(width, height);
+    frame.set_valign(gtk::Align::Fill);
+    reveal.set_vexpand(true);
+    frame.append(&reveal);
+    window.set_child(Some(&frame));
+    window.connect_map(move |window| {
+        // Start after mapping so GTK can animate between the two states.
+        let reveal = reveal.downgrade();
+        window.add_tick_callback(move |_, _| {
+            if let Some(reveal) = reveal.upgrade() {
+                reveal.set_reveal_child(true);
+            }
+            glib::ControlFlow::Break
+        });
+    });
 
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(|controller, key, _, _| {
