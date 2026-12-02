@@ -1,4 +1,4 @@
-use crate::compositor::{self, Action, Change, Window, WindowId};
+use crate::compositor::{self, Action, Change, Window, WindowId, WorkspaceId};
 use crate::config::{read_config, update_config};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -536,9 +536,19 @@ fn standalone(app: &gtk::Application) -> Option<gtk::Window> {
         .find(|window| window.has_css_class(WINDOW_CLASS))
 }
 
-fn build_standalone(app: &gtk::Application) -> Option<gtk::ApplicationWindow> {
+fn build_standalone(
+    app: &gtk::Application,
+    output: Option<&str>,
+) -> Option<gtk::ApplicationWindow> {
     let display = gdk::Display::default()?;
-    let monitor = display.monitors().item(0).and_downcast::<gdk::Monitor>()?;
+    let monitors = display.monitors();
+    let monitor = output
+        .and_then(|output| {
+            (0..monitors.n_items())
+                .filter_map(|index| monitors.item(index).and_downcast::<gdk::Monitor>())
+                .find(|monitor| monitor.connector().as_deref() == Some(output))
+        })
+        .or_else(|| monitors.item(0).and_downcast::<gdk::Monitor>())?;
 
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -570,7 +580,7 @@ fn build_standalone(app: &gtk::Application) -> Option<gtk::ApplicationWindow> {
     Some(window)
 }
 
-struct Controller {
+pub(crate) struct Controller {
     app: glib::WeakRef<gtk::Application>,
     action: glib::WeakRef<gio::SimpleAction>,
     permanent: Cell<bool>,
@@ -586,6 +596,10 @@ impl Controller {
     }
 
     fn show(self: &Rc<Self>) {
+        self.show_on_output(None);
+    }
+
+    fn show_on_output(self: &Rc<Self>, output: Option<&str>) {
         if self.external.get() != Some(false) {
             return;
         }
@@ -595,7 +609,7 @@ impl Controller {
         if standalone(&app).is_some() {
             return;
         }
-        if let Some(window) = build_standalone(&app) {
+        if let Some(window) = build_standalone(&app, output) {
             let controller = Rc::downgrade(self);
             window.connect_close_request(move |_| {
                 if controller
@@ -610,6 +624,67 @@ impl Controller {
             self.set_standalone_visible(true);
             window.present();
         }
+    }
+
+    pub(crate) fn watch_workspace_focus(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
+        let focused = Cell::new(None::<WorkspaceId>);
+        let pending = Rc::new(Cell::new(None::<glib::SourceId>));
+        let controller = Rc::downgrade(self);
+        let live = compositor::live();
+        compositor::observe(window, {
+            let live = Rc::downgrade(&live);
+            let pending = pending.clone();
+            move |state, change| {
+                if !matches!(
+                    change,
+                    Change::Initial | Change::Workspaces | Change::Disconnected
+                ) {
+                    return;
+                }
+                let current = state
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.is_focused);
+                let next = current.map(|workspace| workspace.id);
+                let previous = focused.replace(next);
+                if previous == next {
+                    return;
+                }
+                if let Some(source) = pending.take() {
+                    source.remove();
+                }
+                let (Some(_), Some(id)) = (previous, next) else {
+                    return;
+                };
+                let (controller, live, pending_callback) =
+                    (controller.clone(), live.clone(), pending.clone());
+                // Let the compositor finish publishing its workspace and window updates.
+                pending.set(Some(glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(150),
+                    move || {
+                        pending_callback.take();
+                        let (Some(controller), Some(live)) = (controller.upgrade(), live.upgrade())
+                        else {
+                            return;
+                        };
+                        let Some(app) = controller.app.upgrade() else {
+                            return;
+                        };
+                        if crate::launcher::window(&app).is_some() {
+                            return;
+                        }
+                        if let Some(output) = live.empty_focused_workspace_output(id) {
+                            controller.show_on_output(output.as_deref());
+                        }
+                    },
+                )));
+            }
+        });
+        window.connect_unrealize(move |_| {
+            if let Some(source) = pending.take() {
+                source.remove();
+            }
+        });
     }
 
     fn reload(self: &Rc<Self>, config: &gio::File) {
@@ -630,7 +705,7 @@ impl Controller {
     }
 }
 
-pub fn register_panel_action(app: &gtk::Application) {
+pub(crate) fn register_panel_action(app: &gtk::Application) -> Rc<Controller> {
     let action = gio::SimpleAction::new_stateful(ACTION, None, &false.to_variant());
     action.connect_change_state(|_, _| {});
     let controller = Rc::new(Controller {
@@ -681,7 +756,9 @@ pub fn register_panel_action(app: &gtk::Application) {
             }
         }
     });
+    let startup_controller = controller.clone();
     app.connect_startup(move |app| {
+        let controller = &startup_controller;
         let directory = glib::user_config_dir().join("palobar");
         let config = gio::File::for_path(directory.join("config.json"));
         let monitor = std::fs::create_dir_all(&directory)
@@ -749,6 +826,7 @@ pub fn register_panel_action(app: &gtk::Application) {
         }
         controller.reload(&config);
     });
+    controller
 }
 
 pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton) -> gtk::Box {
@@ -867,7 +945,7 @@ pub fn run() -> glib::ExitCode {
     app.connect_activate(|app| {
         if let Some(window) = standalone(app) {
             window.close();
-        } else if let Some(window) = build_standalone(app) {
+        } else if let Some(window) = build_standalone(app, None) {
             window.present();
         }
     });

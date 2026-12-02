@@ -386,7 +386,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
     calendar::register_panel_action(&app);
     clipboard::register_panel_action(&app);
     launcher::register_panel_action(&app);
-    crate::dock::register_panel_action(&app);
+    let dock = crate::dock::register_panel_action(&app);
     workspace_dialog::register_panel_action(&app);
     let close_popups = gtk::gio::SimpleAction::new("close-popups", None);
     let weak_app = app.downgrade();
@@ -462,6 +462,14 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                 notifications.as_deref(),
                 tray,
             ));
+        }
+        if let Some(window) = app
+            .windows()
+            .into_iter()
+            .find(|window| window.has_css_class("panel-window"))
+            .and_downcast::<ApplicationWindow>()
+        {
+            dock.watch_workspace_focus(&window);
         }
         crate::monitoring::start(monitoring_views);
     });

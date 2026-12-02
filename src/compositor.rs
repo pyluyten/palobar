@@ -464,6 +464,23 @@ impl Live {
         self.state.borrow().overview_open
     }
 
+    pub(crate) fn empty_focused_workspace_output(&self, id: WorkspaceId) -> Option<Option<String>> {
+        let state = self.state.borrow();
+        if state.overview_open
+            || state
+                .windows
+                .iter()
+                .any(|window| window.workspace_id == Some(id))
+        {
+            return None;
+        }
+        state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == id && workspace.is_focused)
+            .map(|workspace| workspace.output.clone())
+    }
+
     fn notify(&self, change: Change) {
         let callbacks: Vec<_> = {
             let mut observers = self.observers.borrow_mut();
