@@ -119,6 +119,52 @@ fn drawing(output: &Output) -> gtk::DrawingArea {
     area
 }
 
+fn settings_subpage(
+    stack: &gtk::Stack,
+    home: &gtk::Box,
+    id: &'static str,
+    title: &str,
+    back_label: &str,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let name = label(title, "prefs-row-title");
+    name.set_hexpand(true);
+    row.append(&name);
+    row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let button = gtk::Button::builder().child(&row).build();
+    for class in ["flat", "prefs-group", "prefs-row", "last"] {
+        button.add_css_class(class);
+    }
+    let weak = stack.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(stack) = weak.upgrade() {
+            stack.set_visible_child_name(id);
+        }
+    });
+    home.append(&button);
+
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.add_css_class("prefs-page-body");
+    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    back.set_halign(gtk::Align::Start);
+    back.set_tooltip_text(Some(back_label));
+    back.update_property(&[gtk::accessible::Property::Label(back_label)]);
+    let weak = stack.downgrade();
+    back.connect_clicked(move |_| {
+        if let Some(stack) = weak.upgrade() {
+            stack.set_visible_child_name("home");
+        }
+    });
+    page.append(&back);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&page)
+        .build();
+    stack.add_named(&scroll, Some(id));
+    page
+}
+
 fn label(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(text)
@@ -975,7 +1021,11 @@ pub fn run() -> glib::ExitCode {
     app.connect_startup(|app| {
         follow_color_scheme(app);
         if let Some(display) = gtk::gdk::Display::default() {
-            crate::style::install(&display, "preferences.css", include_str!("css/preferences.css"));
+            crate::style::install(
+                &display,
+                "preferences.css",
+                include_str!("css/preferences.css"),
+            );
         }
     });
     app.connect_activate(build);

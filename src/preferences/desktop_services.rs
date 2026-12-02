@@ -66,8 +66,6 @@ pub(super) fn applications() -> gtk::ScrolledWindow {
         };
         portal_status(&running, &activatable)
     }));
-    body.append(&label("Password Keyring", "prefs-group-title"));
-    body.append(&status(&body, password_keyring_status));
     if matches!(
         crate::compositor::detected_kind(),
         Some(crate::compositor::Kind::Sway)
@@ -85,7 +83,7 @@ pub(super) fn applications() -> gtk::ScrolledWindow {
         .build()
 }
 
-async fn password_keyring_status() -> String {
+pub(super) async fn password_keyring_status() -> String {
     const SERVICE: &str = "org.freedesktop.secrets";
     let Ok(running) = session_bus_names("ListNames").await else {
         return "Could not check the password keyring on the session bus.".into();

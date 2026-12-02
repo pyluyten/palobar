@@ -155,14 +155,30 @@ fn append_info(row: &gtk::Box, title: &str, hint: &str) -> gtk::Label {
     hint
 }
 
-pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    page.add_css_class("prefs-page-body");
-    page.append(&label("Authentication", "prefs-group-title"));
-    page.append(&desktop_services::authentication(&page));
+pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
+    let stack = gtk::Stack::builder().vhomogeneous(false).build();
+    let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    home.add_css_class("prefs-page-body");
+    stack.add_named(&home, Some("home"));
+
+    let status = super::settings_subpage(&stack, &home, "status", "Status", "Back to Security");
+    status.append(&label("Authentication", "prefs-group-title"));
+    status.append(&desktop_services::authentication(&status));
+    status.append(&label("Password Keyring", "prefs-group-title"));
+    status.append(&desktop_services::status(
+        &status,
+        desktop_services::password_keyring_status,
+    ));
+
+    let lock = super::settings_subpage(&stack, &home, "lock", "Lock Screen", "Back to Security");
+    lock_screen(&lock, window);
+    stack
+}
+
+fn lock_screen(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     page.append(&label("Lock Screen", "prefs-group-title"));
     append_dependency_warning(
-        &page,
+        page,
         "swayidle",
         "swayidle was not found in PATH. Automatic screen locking requires swayidle.",
     );
@@ -371,9 +387,4 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
             availability.set_text(&error);
         }
     });
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&page)
-        .build()
 }
