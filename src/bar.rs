@@ -134,9 +134,61 @@ fn volume_icon() -> &'static str {
     quick_settings::volume_icon(&String::from_utf8_lossy(&output.stdout))
 }
 
+const HOT_CORNER_CLASS: &str = "palobar-hot-corner";
+pub(crate) const HOT_CORNER_KEY: &str = "launcherHotCorner";
+
+fn install_hot_corner(app: &Application, monitor: &gdk::Monitor, index: u32) {
+    const SIZE: i32 = 8;
+    let target = gtk::DrawingArea::builder()
+        .content_width(SIZE)
+        .content_height(SIZE)
+        .build();
+    // Commit a buffer even though the hot corner is visually unobtrusive.
+    target.set_draw_func(|_, context, _, _| {
+        context.set_source_rgba(0.0, 0.0, 0.0, 0.01);
+        let _ = context.paint();
+    });
+    let window = ApplicationWindow::builder()
+        .application(app)
+        .decorated(false)
+        .child(&target)
+        .default_width(SIZE)
+        .default_height(SIZE)
+        .build();
+    window.add_css_class(HOT_CORNER_CLASS);
+    window.init_layer_shell();
+    window.set_namespace(Some(HOT_CORNER_CLASS));
+    window.set_monitor(Some(monitor));
+    window.set_layer(Layer::Overlay);
+    window.set_anchor(Edge::Top, true);
+    window.set_anchor(Edge::Left, true);
+    window.set_exclusive_zone(-1);
+    window.set_keyboard_mode(KeyboardMode::None);
+    window.connect_realize(|window| {
+        if let Some(surface) = window.surface() {
+            surface.set_input_region(&gtk::cairo::Region::create_rectangle(
+                &gtk::cairo::RectangleInt::new(0, 0, SIZE, SIZE),
+            ));
+        }
+    });
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let app = app.downgrade();
+    motion.connect_enter(move |_, _, _| {
+        if let Some(app) = app.upgrade() {
+            if launcher::window(&app).is_none() {
+                launcher::toggle_on_monitor(&app, index);
+            }
+        }
+    });
+    window.add_controller(motion);
+    window.present();
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PanelSettings {
     visible: bool,
+    hot_corner: bool,
     applets: [bool; PANEL_APPLETS.len()],
 }
 
@@ -154,6 +206,7 @@ impl PanelSettings {
         let panel = &config["panel"];
         Some(Self {
             visible: panel["visible"].as_bool().unwrap_or(true),
+            hot_corner: panel[HOT_CORNER_KEY].as_bool().unwrap_or(false),
             applets: PANEL_APPLETS.map(|(key, _)| panel[key].as_bool().unwrap_or(true)),
         })
     }
@@ -511,6 +564,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                         .or(previous.get())
                         .unwrap_or(PanelSettings {
                             visible: true,
+                            hot_corner: false,
                             applets: [true; PANEL_APPLETS.len()],
                         });
                 if previous.replace(Some(settings)) == Some(settings) {
@@ -518,26 +572,30 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                 }
                 crate::panel_popup::close_others(&app, None);
                 for window in app.windows() {
-                    if window.has_css_class("panel-window") {
+                    if window.has_css_class("panel-window")
+                        || window.has_css_class(HOT_CORNER_CLASS)
+                    {
                         window.destroy();
                     }
-                }
-                if !settings.visible {
-                    return;
                 }
                 let tray = tray.get().and_then(Option::as_ref);
                 let monitors = display.monitors();
                 let mut views = Vec::new();
                 for index in 0..monitors.n_items() {
                     if let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() {
-                        views.push(build_bar(
-                            &app,
-                            &monitor,
-                            index,
-                            notifications.as_deref(),
-                            tray,
-                            settings,
-                        ));
+                        if settings.visible {
+                            views.push(build_bar(
+                                &app,
+                                &monitor,
+                                index,
+                                notifications.as_deref(),
+                                tray,
+                                settings,
+                            ));
+                        }
+                        if settings.hot_corner {
+                            install_hot_corner(&app, &monitor, index);
+                        }
                     }
                 }
                 crate::monitoring::start(views);

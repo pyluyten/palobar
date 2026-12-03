@@ -795,6 +795,7 @@ pub fn launch() -> Result<(), String> {
 }
 
 pub fn install_style(display: &gdk::Display) {
+    crate::style::install_accent(display);
     dock::install_style(display);
     crate::style::install(display, "launcher.css", include_str!("css/launcher.css"));
 }
@@ -835,6 +836,10 @@ fn request(app: &gtk::Application, mode: &str, index: u32, query: &str) -> glib:
     } else {
         glib::ExitCode::FAILURE
     }
+}
+
+pub(crate) fn toggle_on_monitor(app: &gtk::Application, index: u32) {
+    request(app, "toggle-launcher", index, "");
 }
 
 pub fn register_panel_action(app: &gtk::Application) {

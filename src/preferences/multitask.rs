@@ -188,6 +188,13 @@ fn shell_settings(page: &gtk::Box) {
         switches.push((key, true, toggle));
     }
     page.append(&options);
+    let (corner_row, corner) = panel_switch("Top-Left Launcher Hot Corner", true);
+    corner_row.add_css_class("prefs-group");
+    corner.set_tooltip_text(Some(
+        "Open the application launcher when the pointer enters the top-left corner.",
+    ));
+    page.append(&corner_row);
+    switches.push((crate::bar::HOT_CORNER_KEY, false, corner));
     let status = label("", "error");
     status.set_visible(false);
     page.append(&status);
@@ -261,7 +268,11 @@ fn shell_settings(page: &gtk::Box) {
                     } else {
                         panel
                     };
-                    toggle.set_active(settings[key].as_bool().unwrap_or(true));
+                    toggle.set_active(
+                        settings[key]
+                            .as_bool()
+                            .unwrap_or(*key != crate::bar::HOT_CORNER_KEY),
+                    );
                     toggle.set_sensitive(true);
                 }
                 status.set_visible(false);

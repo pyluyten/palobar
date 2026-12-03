@@ -82,7 +82,7 @@ fn capture(
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&contents));
     window.set_child(Some(&overlay));
-    let mut input = vec![search.upcast_ref(), dock.upcast_ref()];
+    let mut input = vec![dock.upcast_ref()];
     let probes = if probe_corner {
         corner_probes(&overlay)
     } else {

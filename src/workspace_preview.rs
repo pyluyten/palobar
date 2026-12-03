@@ -112,18 +112,33 @@ pub(crate) fn build(
     section.set_visible(false);
 
     let config_file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
-    let wallpaper = crate::config::read_config(&config_file)
-        .ok()
-        .map(|(value, _)| value);
-    let wallpaper = wallpaper.as_ref().map(|value| &value["wallpaper"]);
-    let color = wallpaper
-        .and_then(|value| value["color"].as_str())
+    let wallpaper = match crate::config::read_config(&config_file) {
+        Ok((value, _)) => value,
+        Err(error) => {
+            eprintln!(
+                "[workspaces] Could not read {}: {error}",
+                config_file.parse_name()
+            );
+            serde_json::Value::Null
+        }
+    };
+    let wallpaper = &wallpaper["wallpaper"];
+    let color = wallpaper["color"]
+        .as_str()
         .and_then(|color| gdk::RGBA::parse(color).ok())
         .unwrap_or_else(|| gdk::RGBA::new(0.13, 0.13, 0.15, 1.0));
-    let image = wallpaper
-        .and_then(|value| value["path"].as_str())
-        .and_then(|path| gdk_pixbuf::Pixbuf::from_file_at_scale(path, 384, 216, true).ok())
-        .and_then(|pixbuf| crate::background::Background::new(&pixbuf));
+    let image = wallpaper["path"]
+        .as_str()
+        .filter(|path| !path.is_empty())
+        .and_then(
+            |path| match gdk_pixbuf::Pixbuf::from_file_at_scale(path, 384, 216, true) {
+                Ok(pixbuf) => crate::background::Background::new(&pixbuf),
+                Err(error) => {
+                    eprintln!("[workspaces] Could not load wallpaper {path:?}: {error}");
+                    None
+                }
+            },
+        );
 
     let launcher = window.downgrade();
     let app = window
@@ -261,19 +276,20 @@ pub(crate) fn build(
                 .content_width(239)
                 .content_height(166)
                 .build();
-            let image = image.clone();
-            backdrop.set_draw_func(move |_, context, width, height| {
-                context.set_source_rgba(
-                    color.red().into(),
-                    color.green().into(),
-                    color.blue().into(),
-                    1.0,
-                );
-                let _ = context.paint();
-                if let Some(image) = &image {
+            if let Some(image) = image.clone() {
+                backdrop.set_draw_func(move |_, context, width, height| {
+                    context.set_source_rgba(
+                        color.red().into(),
+                        color.green().into(),
+                        color.blue().into(),
+                        1.0,
+                    );
+                    let _ = context.paint();
                     image.draw(context, width, height, "fill", 1.0);
-                }
-            });
+                });
+            } else {
+                preview.add_css_class("wallpaper-unavailable");
+            }
             preview.set_child(Some(&backdrop));
             let icons = gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)

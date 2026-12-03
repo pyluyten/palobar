@@ -22,3 +22,5 @@ popover.monitoring-menu > contents, popover.monitoring-menu > arrow { background
 .workspace-pill.urgent .workspace-dot { background-color: #e01b24; }
 .system-menu-button image, .clipboard-button image { -gtk-icon-size: 15px; }
 .notif-badge { background-color: @palobar_accent; color: #ffffff; border-radius: 999px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+
+window.palobar-hot-corner { background: transparent; box-shadow: none; }
