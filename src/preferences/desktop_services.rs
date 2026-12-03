@@ -70,24 +70,85 @@ fn applications_subpage(stack: &gtk::Stack, title: &str) -> gtk::Box {
     page
 }
 
-fn application_row(group: &gtk::Box, title: &str, app: Option<gio::AppInfo>) {
+fn desktop_app_options() -> Vec<(String, String)> {
+    let mut apps: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter_map(|app| {
+            let id = app.id()?.to_string();
+            app.should_show()
+                .then(|| (id, app.display_name().to_string()))
+        })
+        .collect();
+    apps.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+    apps.dedup_by(|left, right| left.0 == right.0);
+    apps
+}
+
+fn application_row(
+    group: &gtk::Box,
+    title: &str,
+    content_type: &'static str,
+    app: Option<gio::AppInfo>,
+    apps: &[(String, String)],
+) {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
     row.add_css_class("prefs-row");
     row.append(&label(title, "prefs-row-title"));
-    let detail = app.map_or_else(
-        || "No default application is set".to_owned(),
-        |app| {
-            let mut detail = app.display_name().to_string();
-            if let Some(id) = app.id() {
-                detail.push_str(" · ");
-                detail.push_str(id.as_str());
+    let picker = gtk::ComboBoxText::new();
+    picker.append(None, "Choose an installed application");
+    for (id, name) in apps {
+        picker.append(Some(id), name);
+    }
+    let current_id = app
+        .as_ref()
+        .and_then(|app| app.id())
+        .map(|id| id.to_string());
+    let entry = gtk::Entry::builder()
+        .hexpand(true)
+        .placeholder_text("Desktop file ID")
+        .text(current_id.as_deref().unwrap_or_default())
+        .build();
+    entry.update_property(&[gtk::accessible::Property::Label(title)]);
+    if let Some(id) = current_id.as_deref() {
+        picker.set_active_id(Some(id));
+    }
+    let entry_ref = entry.downgrade();
+    picker.connect_changed(move |picker| {
+        if let (Some(id), Some(entry)) = (picker.active_id(), entry_ref.upgrade()) {
+            entry.set_text(&id);
+        }
+    });
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    controls.append(&picker);
+    controls.append(&entry);
+    let apply = gtk::Button::with_label("Apply");
+    apply.add_css_class("prefs-btn");
+    controls.append(&apply);
+    row.append(&controls);
+    let status = label("", "prefs-muted");
+    status.set_visible(false);
+    row.append(&status);
+    let status_ref = status.downgrade();
+    let entry_ref = entry.downgrade();
+    apply.connect_clicked(move |_| {
+        let Some(entry) = entry_ref.upgrade() else {
+            return;
+        };
+        let id = entry.text();
+        let result = gio::DesktopAppInfo::new(id.trim())
+            .ok_or_else(|| "Enter a valid desktop file ID.".to_owned())
+            .and_then(|app| {
+                app.set_as_default_for_type(content_type)
+                    .map_err(|error| error.to_string())
+            });
+        if let Some(status) = status_ref.upgrade() {
+            match result {
+                Ok(()) => status.set_text("Default application updated."),
+                Err(error) => status.set_text(&format!("Could not update default: {error}")),
             }
-            detail
-        },
-    );
-    let detail = label(&detail, "prefs-muted");
-    detail.set_selectable(true);
-    row.append(&detail);
+            status.set_visible(true);
+        }
+    });
     group.append(&row);
 }
 
@@ -95,30 +156,41 @@ fn default_applications(page: &gtk::Box) {
     page.append(&label("XDG Defaults", "prefs-group-title"));
     let xdg = gtk::Box::new(gtk::Orientation::Vertical, 0);
     xdg.add_css_class("prefs-group");
+    let apps = desktop_app_options();
     application_row(
         &xdg,
         "Web Browser · HTTP",
+        "x-scheme-handler/http",
         gio::AppInfo::default_for_uri_scheme("http"),
+        &apps,
     );
     application_row(
         &xdg,
         "Web Browser · HTTPS",
+        "x-scheme-handler/https",
         gio::AppInfo::default_for_uri_scheme("https"),
+        &apps,
     );
     application_row(
         &xdg,
         "Text Editor · text/plain",
+        "text/plain",
         gio::AppInfo::default_for_type("text/plain", false),
+        &apps,
     );
     application_row(
         &xdg,
         "File Manager · inode/directory",
+        "inode/directory",
         gio::AppInfo::default_for_type("inode/directory", false),
+        &apps,
     );
     application_row(
         &xdg,
         "Email · mailto",
+        "x-scheme-handler/mailto",
         gio::AppInfo::default_for_uri_scheme("mailto"),
+        &apps,
     );
     if let Some(row) = xdg.last_child().and_downcast::<gtk::Box>() {
         row.add_css_class("last");
@@ -126,6 +198,10 @@ fn default_applications(page: &gtk::Box) {
     page.append(&xdg);
 
     page.append(&label("Environment Variables", "prefs-group-title"));
+    page.append(&label(
+        "When present, Palobar loads ~/.config/environment.d/envvars.conf when starting the session. Set variables there to pass them to the panel and apps it launches.",
+        "prefs-muted",
+    ));
     let environment = gtk::Box::new(gtk::Orientation::Vertical, 0);
     environment.add_css_class("prefs-group");
     for (index, name) in ["SHELL", "EDITOR", "TERMINAL", "VISUAL", "BROWSER"]

@@ -26,6 +26,8 @@ use gtk::glib::ExitCode;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 
 const HELP: &str = "Usage: palobar <command>
 
@@ -122,7 +124,8 @@ fn main() -> ExitCode {
         }
         Some("run-command") => run_command::run(),
         Some("run-panel") => bar::run(),
-        Some("run-session") => bar::run_session(),
+        Some("run-session") => start_session(),
+        Some("__run-session") => bar::run_session(),
         Some("quit") => panel_popup::control_action("quit"),
         Some("close-popup" | "close-popups") => panel_popup::control_action("close-popups"),
         Some("get-active-popup" | "get-unread-count" | "get-bar-state") => {
@@ -173,6 +176,30 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn start_session() -> ExitCode {
+    let environment_file = glib::home_dir().join(".config/environment.d/envvars.conf");
+    if !environment_file.is_file() {
+        return bar::run_session();
+    }
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            eprintln!("[palobar] Could not locate the session executable: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let error = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("set -a; . \"$1\" || exit $?; set +a; shift; exec \"$@\"")
+        .arg("palobar-session")
+        .arg(environment_file)
+        .arg(executable)
+        .arg("__run-session")
+        .exec();
+    eprintln!("[palobar] Could not load the session environment: {error}");
+    ExitCode::FAILURE
 }
 
 fn toggle_popup(
