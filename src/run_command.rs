@@ -119,20 +119,6 @@ fn show_terminal_mode(entry: &Entry, in_terminal: bool) {
     }
 }
 
-fn accent_color(settings: &gtk::gio::Settings) -> &'static str {
-    match settings.string("accent-color").as_str() {
-        "teal" => "#2190a4",
-        "green" => "#3a944a",
-        "yellow" => "#c88800",
-        "orange" => "#ed5b00",
-        "red" => "#e62d42",
-        "pink" => "#d56199",
-        "purple" => "#9141ac",
-        "slate" => "#6f8396",
-        _ => "#3584e4",
-    }
-}
-
 fn render_matches(
     raw_text: &str,
     list: &ListBox,
@@ -461,7 +447,11 @@ fn build_window(app: &Application) {
 
 fn install_style(app: &Application) {
     if let Some(display) = gdk::Display::default() {
-        if crate::style::install(&display, "run_command.css", include_str!("css/run_command.css")) {
+        if crate::style::install(
+            &display,
+            "run_command.css",
+            include_str!("css/run_command.css"),
+        ) {
             return;
         }
 
@@ -474,7 +464,7 @@ fn install_style(app: &Application) {
         {
             let accent_provider = CssProvider::new();
             let update_accent = |settings: &gtk::gio::Settings, provider: &CssProvider| {
-                let accent = accent_color(settings);
+                let accent = crate::style::accent_color(settings);
                 provider.load_from_data(&format!(
                     "entry.run-command-entry:focus-within {{ border-color: {accent}; }}
                      entry.run-command-terminal image {{ color: {accent}; }}"

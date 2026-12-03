@@ -1339,6 +1339,7 @@ fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airpla
 }
 
 pub fn install_style(display: &gdk::Display) {
+    crate::style::install_accent(display);
     crate::style::install(
         display,
         "quick_settings.css",

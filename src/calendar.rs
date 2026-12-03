@@ -49,6 +49,7 @@ fn clear(box_: &gtk::Box) {
 }
 
 pub fn install_style(display: &gdk::Display) {
+    crate::style::install_accent(display);
     crate::style::install(display, "calendar.css", include_str!("css/calendar.css"));
 }
 

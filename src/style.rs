@@ -89,3 +89,60 @@ pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &
         style.custom
     })
 }
+
+pub(crate) fn accent_color(settings: &gio::Settings) -> &'static str {
+    match settings.string("accent-color").as_str() {
+        "teal" => "#2190a4",
+        "green" => "#3a944a",
+        "yellow" => "#c88800",
+        "orange" => "#ed5b00",
+        "red" => "#e62d42",
+        "pink" => "#d56199",
+        "purple" => "#9141ac",
+        "slate" => "#6f8396",
+        _ => "#3584e4",
+    }
+}
+
+pub(crate) fn install_accent(display: &gdk::Display) {
+    thread_local! {
+        static ACCENTS: RefCell<Vec<(glib::WeakRef<gdk::Display>, gio::Settings)>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    ACCENTS.with_borrow_mut(|accents| {
+        accents.retain(|(display, _)| {
+            display
+                .upgrade()
+                .is_some_and(|display| !display.is_closed())
+        });
+        if accents
+            .iter()
+            .any(|(reference, _)| reference.upgrade().as_ref() == Some(display))
+        {
+            return;
+        }
+        let Some(schema) = gio::SettingsSchemaSource::default()
+            .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
+            .filter(|schema| schema.has_key("accent-color"))
+        else {
+            return;
+        };
+        let settings = gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, None);
+        let provider = gtk::CssProvider::new();
+        let update = |settings: &gio::Settings, provider: &gtk::CssProvider| {
+            let color = accent_color(settings);
+            provider.load_from_data(&format!("@define-color palobar_accent {color};"));
+        };
+        update(&settings, &provider);
+        gtk::style_context_add_provider_for_display(
+            display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+        settings.connect_changed(Some("accent-color"), move |settings, _| {
+            update(settings, &provider);
+        });
+        accents.push((display.downgrade(), settings));
+    });
+}

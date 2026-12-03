@@ -424,6 +424,7 @@ pub fn close(app: &gtk::Application) -> bool {
 }
 
 pub fn install_style(display: &gdk::Display) {
+    crate::style::install_accent(display);
     crate::style::install(display, "clipboard.css", include_str!("css/clipboard.css"));
 }
 

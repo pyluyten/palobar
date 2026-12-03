@@ -1,3 +1,5 @@
+@define-color palobar_accent #3584e4;
+
 window.date-menu-window {
   background: transparent;
   color: #f6f5f4;
@@ -54,7 +56,7 @@ window.date-menu-window {
 }
 
 .date-button:hover { background: rgba(255, 255, 255, 0.12); }
-.date-button.active { background: #3584e4; }
+.date-button.active { background: @palobar_accent; }
 .date-button:disabled { color: #aaa; }
 
 .date-grid-day {
@@ -70,4 +72,4 @@ window.date-menu-window {
 .date-grid-day.adjacent { color: #aaa; }
 .date-grid-day:hover { background: rgba(255, 255, 255, 0.12); }
 .date-grid-day.today { font-weight: 700; }
-.date-grid-day:checked { color: #fff; background: #3584e4; }
+.date-grid-day:checked { color: #fff; background: @palobar_accent; }
