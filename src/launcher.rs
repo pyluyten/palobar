@@ -409,10 +409,6 @@ fn arrow(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-pub(crate) fn ripple_overlay(origin: &'static str) -> gtk::DrawingArea {
-    corner_ripple(origin, false, false)
-}
-
 pub(crate) fn corner_ripple(origin: &'static str, right: bool, bottom: bool) -> gtk::DrawingArea {
     const SIZE: i32 = 184;
     const DURATION_US: i64 = 1_450_000;
@@ -693,14 +689,7 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     app_pages.append(&launcher.dots);
     container.append(&app_pages);
     container.append(&dock);
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&container));
-    overlay.add_overlay(&ripple_overlay(if overview {
-        "overview-launcher"
-    } else {
-        "launcher"
-    }));
-    window.set_child(Some(&overlay));
+    window.set_child(Some(&container));
     crate::input_region::track(
         &window,
         &[
