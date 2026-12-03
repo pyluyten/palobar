@@ -10,54 +10,125 @@ use std::time::Duration;
 
 type Command = Vec<OsString>;
 
+fn retry_delay(retries: u8) -> u32 {
+    1_u32 << u32::from(retries.saturating_sub(1).min(5))
+}
+
 #[derive(Default)]
 struct Child {
     command: Command,
     process: Option<gio::Subprocess>,
+    retry: Option<glib::SourceId>,
+    retries: u8,
 }
 
 impl Child {
     fn stop(&mut self) {
+        if let Some(retry) = self.retry.take() {
+            retry.remove();
+        }
         if let Some(process) = self.process.take() {
             process.force_exit();
             let _ = process.wait(gio::Cancellable::NONE);
         }
+        self.retries = 0;
     }
 
     fn update(slot: &Rc<RefCell<Self>>, command: Command) {
-        let mut child = slot.borrow_mut();
-        if child.command == command && (command.is_empty() || child.process.is_some()) {
-            return;
+        {
+            let mut child = slot.borrow_mut();
+            if child.command == command
+                && (command.is_empty() || child.process.is_some() || child.retry.is_some())
+            {
+                return;
+            }
+            child.stop();
+            child.command = command;
         }
-        child.stop();
-        child.command = command;
-        if child.command.is_empty() {
-            return;
-        }
-        let argv: Vec<_> = child.command.iter().map(OsString::as_os_str).collect();
+        Self::start(slot);
+    }
+
+    fn start(slot: &Rc<RefCell<Self>>) {
+        let command = {
+            let child = slot.borrow();
+            if child.command.is_empty() || child.process.is_some() {
+                return;
+            }
+            child.command.clone()
+        };
+        let argv: Vec<_> = command.iter().map(OsString::as_os_str).collect();
         match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
             Ok(process) => {
-                child.process = Some(process.clone());
+                slot.borrow_mut().process = Some(process.clone());
                 let slot = Rc::downgrade(slot);
                 let watched = process.clone();
-                process.wait_async(gio::Cancellable::NONE, move |_| {
-                    if let Some(slot) = slot.upgrade() {
-                        let mut child = slot.borrow_mut();
-                        if child.process.as_ref() == Some(&watched) {
+                process
+                    .clone()
+                    .wait_async(gio::Cancellable::NONE, move |result| {
+                        let Some(slot) = slot.upgrade() else {
+                            return;
+                        };
+                        let exit = {
+                            let mut child = slot.borrow_mut();
+                            if child.process.as_ref() != Some(&watched) {
+                                return;
+                            }
                             child.process = None;
+                            let status = if watched.has_exited() {
+                                format!("exit status {}", watched.exit_status())
+                            } else {
+                                "terminated by signal".to_owned()
+                            };
+                            Some((child.command.first().cloned(), status))
+                        };
+                        if let Some((Some(program), status)) = exit {
+                            let wait_status = result
+                                .err()
+                                .map(|error| format!("; wait error: {error}"))
+                                .unwrap_or_default();
+                            eprintln!(
+                            "[palobar session] {:?} exited with {status}{wait_status}; retrying",
+                            program
+                        );
+                            Self::schedule_retry(&slot);
                         }
-                    }
-                });
+                    });
             }
-            Err(error) => eprintln!(
-                "[palobar session] Could not start {:?}: {error}",
-                child.command[0]
-            ),
+            Err(error) => {
+                eprintln!(
+                    "[palobar session] Could not start {:?}: {error}; retrying",
+                    command[0]
+                );
+                Self::schedule_retry(slot);
+            }
         }
+    }
+
+    fn schedule_retry(slot: &Rc<RefCell<Self>>) {
+        let delay = {
+            let mut child = slot.borrow_mut();
+            if child.command.is_empty() || child.process.is_some() || child.retry.is_some() {
+                return;
+            }
+            child.retries = child.retries.saturating_add(1);
+            retry_delay(child.retries)
+        };
+        let program = slot.borrow().command.first().cloned();
+        if let Some(program) = program {
+            eprintln!("[palobar session] Restarting {:?} in {delay}s", program);
+        }
+        let weak = Rc::downgrade(slot);
+        let retry = glib::timeout_add_seconds_local_once(delay, move || {
+            if let Some(slot) = weak.upgrade() {
+                slot.borrow_mut().retry.take();
+                Self::start(&slot);
+            }
+        });
+        slot.borrow_mut().retry = Some(retry);
     }
 }
 
-fn wallpaper(config: &Value) -> Command {
+fn wallpaper(config: &Value) -> Result<Command, PathBuf> {
     let color = config["color"]
         .as_str()
         .filter(|value| !value.is_empty())
@@ -66,15 +137,15 @@ fn wallpaper(config: &Value) -> Command {
         .into_iter()
         .map(Into::into)
         .collect();
-    if let Some(path) = config["path"]
-        .as_str()
-        .filter(|path| Path::new(path).is_file())
-    {
+    if let Some(path) = config["path"].as_str().filter(|path| !path.is_empty()) {
+        if !Path::new(path).is_file() {
+            return Err(PathBuf::from(path));
+        }
         let mode = crate::background::MODES
             [crate::background::mode_index(config["mode"].as_str()) as usize];
         command.extend(["-m", mode, "-i", path].into_iter().map(OsString::from));
     }
-    command
+    Ok(command)
 }
 
 fn seconds(value: &Value, default: f64, multiplier: f64) -> Option<u64> {
@@ -154,14 +225,25 @@ struct Services {
     idle: Rc<RefCell<Child>>,
     caffeine: Cell<bool>,
     pending: RefCell<Option<glib::SourceId>>,
+    wallpaper_pending: RefCell<Option<glib::SourceId>>,
+    wallpaper_retries: Cell<u8>,
 }
 
 impl Services {
-    fn refresh(&self) {
+    fn refresh(self: &Rc<Self>) {
         match read_config(&self.config) {
             Ok((config, _)) => {
                 self.caffeine.set(caffeine_enabled(&config));
-                Child::update(&self.wallpaper, wallpaper(&config["wallpaper"]));
+                match wallpaper(&config["wallpaper"]) {
+                    Ok(command) => {
+                        if let Some(retry) = self.wallpaper_pending.take() {
+                            retry.remove();
+                        }
+                        self.wallpaper_retries.set(0);
+                        Child::update(&self.wallpaper, command);
+                    }
+                    Err(path) => self.wait_for_wallpaper(path),
+                }
                 Child::update(
                     &self.idle,
                     idle_with_caffeine(
@@ -174,6 +256,27 @@ impl Services {
             }
             Err(error) => eprintln!("[palobar session] Could not read the configuration: {error}"),
         }
+    }
+
+    fn wait_for_wallpaper(self: &Rc<Self>, path: PathBuf) {
+        if self.wallpaper_pending.borrow().is_some() {
+            return;
+        }
+        let retries = self.wallpaper_retries.get().saturating_add(1);
+        self.wallpaper_retries.set(retries);
+        let delay = retry_delay(retries);
+        eprintln!(
+            "[palobar session] Wallpaper image is not available yet: {}; retrying in {delay}s",
+            path.display()
+        );
+        let services = Rc::downgrade(self);
+        let retry = glib::timeout_add_seconds_local_once(delay, move || {
+            if let Some(services) = services.upgrade() {
+                services.wallpaper_pending.take();
+                services.refresh();
+            }
+        });
+        self.wallpaper_pending.replace(Some(retry));
     }
 }
 
@@ -200,6 +303,8 @@ fn start_services(app: &gtk::Application) -> Result<(), Box<dyn std::error::Erro
         idle: Rc::default(),
         caffeine: Cell::new(caffeine_enabled),
         pending: RefCell::default(),
+        wallpaper_pending: RefCell::default(),
+        wallpaper_retries: Cell::default(),
     });
     monitor.connect_changed({
         let services = Rc::downgrade(&services);
@@ -287,6 +392,9 @@ fn start_services(app: &gtk::Application) -> Result<(), Box<dyn std::error::Erro
         if let Some(source) = services.pending.take() {
             source.remove();
         }
+        if let Some(source) = services.wallpaper_pending.take() {
+            source.remove();
+        }
         services.idle.borrow_mut().stop();
         services.wallpaper.borrow_mut().stop();
         if let Some((connection, id)) = registration.take() {
@@ -299,6 +407,48 @@ fn start_services(app: &gtk::Application) -> Result<(), Box<dyn std::error::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_retry_delay_is_bounded() {
+        assert_eq!(retry_delay(0), 1);
+        assert_eq!(retry_delay(1), 1);
+        assert_eq!(retry_delay(2), 2);
+        assert_eq!(retry_delay(6), 32);
+        assert_eq!(retry_delay(u8::MAX), 32);
+    }
+
+    #[test]
+    fn wallpaper_waits_for_configured_image_and_keeps_color_only_default() {
+        let directory =
+            std::env::temp_dir().join(format!("palobar-wallpaper-{}", glib::uuid_string_random()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("wallpaper.webp");
+        let config = serde_json::json!({
+            "path": path,
+            "color": "#ffffff",
+            "mode": "fill"
+        });
+        assert_eq!(wallpaper(&config), Err(directory.join("wallpaper.webp")));
+
+        std::fs::write(directory.join("wallpaper.webp"), b"image").unwrap();
+        let command = wallpaper(&config).unwrap();
+        let args: Vec<_> = command
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[0..4], ["swaybg", "-c", "#ffffff", "-m"]);
+        assert_eq!(args[4], "fill");
+        assert_eq!(args[5], "-i");
+        assert_eq!(args[6], directory.join("wallpaper.webp").to_string_lossy());
+
+        let color_only = wallpaper(&serde_json::json!({"color": "#112233"})).unwrap();
+        let color_args: Vec<_> = color_only
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(color_args, ["swaybg", "-c", "#112233"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn caffeine_setting_defaults_to_disabled_and_reads_the_json_value() {
