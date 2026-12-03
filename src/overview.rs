@@ -30,7 +30,12 @@ fn open_launcher(app: &gtk::Application, monitor: &gdk::Monitor, query: &str) {
     }
 }
 
-fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::ApplicationWindow {
+fn capture(
+    app: &gtk::Application,
+    monitor: &gdk::Monitor,
+    index: u32,
+    probe_corner: bool,
+) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Overview")
@@ -76,9 +81,15 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     contents.append(&dock);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&contents));
-    overlay.add_overlay(&launcher::ripple_overlay("overview"));
     window.set_child(Some(&overlay));
-    crate::input_region::track(&window, &[search.upcast_ref(), dock.upcast_ref()]);
+    let mut input = vec![search.upcast_ref(), dock.upcast_ref()];
+    let probes = if probe_corner {
+        corner_probes(&overlay)
+    } else {
+        Vec::new()
+    };
+    input.extend(probes.iter().map(|probe| probe.upcast_ref::<gtk::Widget>()));
+    crate::input_region::track(&window, &input);
 
     let weak_app = app.downgrade();
     let target = monitor.clone();
@@ -108,6 +119,65 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     window
 }
 
+fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
+    // Wayland reports pointer coordinates only inside surfaces receiving input.
+    let probes: Vec<_> = [(false, false), (true, false), (false, true), (true, true)]
+        .into_iter()
+        .map(|(right, bottom)| {
+            let probe = gtk::Box::builder()
+                .width_request(8)
+                .height_request(8)
+                .halign(if right {
+                    gtk::Align::End
+                } else {
+                    gtk::Align::Start
+                })
+                .valign(if bottom {
+                    gtk::Align::End
+                } else {
+                    gtk::Align::Start
+                })
+                .build();
+            overlay.add_overlay(&probe);
+            (probe, right, bottom)
+        })
+        .collect();
+    let weak_probes: Vec<_> = probes
+        .iter()
+        .map(|(probe, _, _)| probe.downgrade())
+        .collect();
+    for (probe, right, bottom) in &probes {
+        let motion = gtk::EventControllerMotion::new();
+        let overlay = overlay.downgrade();
+        let weak_probes = weak_probes.clone();
+        let (right, bottom) = (*right, *bottom);
+        motion.connect_enter(move |_, _, _| {
+            let Some(overlay) = overlay.upgrade() else {
+                return;
+            };
+            for probe in weak_probes.iter().filter_map(glib::WeakRef::upgrade) {
+                probe.set_visible(false);
+            }
+            overlay.queue_allocate();
+            overlay.add_overlay(&launcher::corner_ripple("overview", right, bottom));
+        });
+        probe.add_controller(motion);
+    }
+    overlay.connect_map(move |overlay| {
+        let overlay = overlay.downgrade();
+        let weak_probes = weak_probes.clone();
+        glib::timeout_add_local_once(Duration::from_millis(120), move || {
+            for probe in weak_probes.iter().filter_map(glib::WeakRef::upgrade) {
+                probe.set_visible(false);
+            }
+            if let Some(overlay) = overlay.upgrade() {
+                overlay.queue_allocate();
+            }
+        });
+    });
+    probes.into_iter().map(|(probe, _, _)| probe).collect()
+}
+
 pub fn install(app: &gtk::Application, display: &gdk::Display) {
     crate::style::install(display, "overview.css", include_str!("css/overview.css"));
     let weak_app = app.downgrade();
@@ -123,6 +193,7 @@ pub fn install(app: &gtk::Application, display: &gdk::Display) {
         if was_open && !overview_open {
             launcher::close_overview_launcher(&app);
         }
+        let just_opened = overview_open && !was_open;
         was_open = overview_open;
         let show = overview_open
             && launcher::window(&app).is_none()
@@ -143,8 +214,10 @@ pub fn install(app: &gtk::Application, display: &gdk::Display) {
             for index in 0..monitors.n_items() {
                 if let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() {
                     if !captures.iter().any(|(existing, _)| existing == &monitor) {
-                        captures
-                            .push((monitor.clone(), capture(&app, &monitor, index).downgrade()));
+                        captures.push((
+                            monitor.clone(),
+                            capture(&app, &monitor, index, just_opened).downgrade(),
+                        ));
                     }
                 }
             }

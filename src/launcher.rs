@@ -410,6 +410,10 @@ fn arrow(icon: &str, tooltip: &str) -> gtk::Button {
 }
 
 pub(crate) fn ripple_overlay(origin: &'static str) -> gtk::DrawingArea {
+    corner_ripple(origin, false, false)
+}
+
+pub(crate) fn corner_ripple(origin: &'static str, right: bool, bottom: bool) -> gtk::DrawingArea {
     const SIZE: i32 = 184;
     const DURATION_US: i64 = 1_450_000;
     let started = Rc::new(Cell::new(None::<i64>));
@@ -418,8 +422,16 @@ pub(crate) fn ripple_overlay(origin: &'static str) -> gtk::DrawingArea {
     let ripple = gtk::DrawingArea::builder()
         .content_width(SIZE)
         .content_height(SIZE)
-        .halign(gtk::Align::Start)
-        .valign(gtk::Align::Start)
+        .halign(if right {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        })
+        .valign(if bottom {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        })
         .can_target(false)
         .build();
     ripple.set_overflow(gtk::Overflow::Hidden);
@@ -434,7 +446,14 @@ pub(crate) fn ripple_overlay(origin: &'static str) -> gtk::DrawingArea {
             eprintln!("[palobar ripple:{origin}] first draw: {width}x{height}, t={elapsed}us");
         }
         let scale = f64::from(width.min(height)) / f64::from(SIZE);
-        context.scale(scale, scale);
+        context.translate(
+            if right { f64::from(width) } else { 0.0 },
+            if bottom { f64::from(height) } else { 0.0 },
+        );
+        context.scale(
+            if right { -scale } else { scale },
+            if bottom { -scale } else { scale },
+        );
         for (delay, duration, start_scale, start_opacity, final_scale) in [
             (0_i64, 830_i64, 0.25_f64, 1.0_f64, 1.5_f64),
             (50, 1000, 0.0, 0.7, 1.25),
