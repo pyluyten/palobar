@@ -30,6 +30,7 @@ struct HyprWorkspace {
 
 #[derive(Deserialize)]
 struct WorkspaceRef {
+    #[serde(default)]
     id: i64,
 }
 
@@ -555,7 +556,7 @@ mod tests {
                 ),
                 (
                     "j/monitors",
-                    r#"[{"focused":true,"activeWorkspace":{"id":-1337},"specialWorkspace":{"id":0}}]"#,
+                    r#"[{"focused":true,"activeWorkspace":{"id":-1337},"specialWorkspace":{"address":"","type":"","name":""}}]"#,
                 ),
                 (
                     r#"/eval return hl.dispatch(hl.dsp.focus({ window = "address:0xabc" }))"#,
