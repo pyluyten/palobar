@@ -16,7 +16,7 @@ ____
     - [ ] vpn
     - [x] screenshot (region)
     - [x] bluetooth
-    - [ ] add a command to toggle panel?
+    - [x] add a command to toggle panel?
     - [x] cpu ram applet
 * Launcher
     - [x] text entry
