@@ -17,6 +17,7 @@ mod panel_popup;
 mod preferences;
 mod quick_settings;
 mod run_command;
+mod screenshot;
 mod session_services;
 mod style;
 mod tray;
@@ -46,6 +47,7 @@ Commands
   prefs                  Open Palobar Settings
   lock                   Lock the Wayland session
   request-lock           Request locking and return immediately
+  screenshot             Capture a region to a PNG and the clipboard
   output-power off|on    Turn the session displays off or on
   close-popup            Close the active panel popup
   get-active-popup       Print the active panel popup
@@ -124,6 +126,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("screenshot") => screenshot::run(),
         Some("run-command") => run_command::run(),
         Some("run-panel") => bar::run(),
         Some("run-session") => start_session(),
