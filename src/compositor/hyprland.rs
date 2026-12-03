@@ -123,6 +123,33 @@ fn matching_mode(modes: &[OutputMode], current: &OutputMode) -> Option<usize> {
     })
 }
 
+fn config_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("HYPRLAND_CONFIG").filter(|path| !path.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let user_config = glib::user_config_dir().join("hypr/hyprland.lua");
+    if user_config.is_file() {
+        return Some(user_config);
+    }
+    std::env::var_os("XDG_CONFIG_DIRS")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_else(|| vec![PathBuf::from("/etc/xdg")])
+        .into_iter()
+        .map(|directory| directory.join("hypr/hyprland.lua"))
+        .find(|path| path.is_file())
+}
+
+fn read_configuration(path: PathBuf) -> Result<Configuration> {
+    let bytes = std::fs::read(&path)
+        .map_err(|error| ipc_error(format!("Could not read {}: {error}", path.display())))?;
+    Ok(Configuration {
+        contents: String::from_utf8_lossy(&bytes).into_owned(),
+        path: Some(path),
+        syntax: Some("lua"),
+        valid: None,
+    })
+}
+
 impl From<OutputMonitor> for Output {
     fn from(monitor: OutputMonitor) -> Self {
         let current = (monitor.width > 0
@@ -408,7 +435,9 @@ impl Compositor for Hyprland {
     }
 
     fn configuration(&self) -> Result<Configuration> {
-        Err(unsupported("reading the configuration"))
+        let path = config_path()
+            .ok_or_else(|| ipc_error("Could not find the Hyprland Lua configuration file"))?;
+        read_configuration(path)
     }
 
     fn version(&self) -> Result<String> {
@@ -534,6 +563,22 @@ impl Compositor for Hyprland {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn reads_lua_configuration_with_editable_path_and_syntax() {
+        let dir =
+            std::env::temp_dir().join(format!("palobar-hyprland-{}", glib::uuid_string_random()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("hyprland.lua");
+        let contents = "hl.config({ general = { gaps_in = 5 } })\n";
+        std::fs::write(&path, contents).unwrap();
+        let config = read_configuration(path.clone()).unwrap();
+        assert_eq!(config.contents, contents);
+        assert_eq!(config.path.as_ref(), Some(&path));
+        assert_eq!(config.syntax, Some("lua"));
+        assert_eq!(config.valid, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reads_window_state_and_dispatches_by_address() {
