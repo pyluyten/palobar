@@ -7,6 +7,7 @@ mod compositor;
 mod config;
 mod dock;
 mod history;
+mod input_region;
 mod launcher;
 mod lockscreen;
 mod monitoring;

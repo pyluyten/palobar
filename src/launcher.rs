@@ -571,11 +571,27 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     container.append(&launcher.empty);
     launcher.filter(query);
     let animated_grid = crate::animation::slide_up(&grid_row, gtk::Align::Center);
-    animated_grid.set_vexpand(true);
-    container.append(&animated_grid);
-    container.append(&launcher.dots);
+    animated_grid.set_vexpand(false);
+    animated_grid.set_valign(gtk::Align::Center);
+    let app_pages = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .valign(gtk::Align::Center)
+        .vexpand(true)
+        .build();
+    app_pages.append(&animated_grid);
+    app_pages.append(&launcher.dots);
+    container.append(&app_pages);
     container.append(&dock);
     window.set_child(Some(&container));
+    crate::input_region::track(
+        &window,
+        &[
+            search.upcast_ref(),
+            grid_row.upcast_ref(),
+            launcher.dots.upcast_ref(),
+            dock.upcast_ref(),
+        ],
+    );
 
     let click = gtk::GestureClick::new();
     let weak = window.downgrade();

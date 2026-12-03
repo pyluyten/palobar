@@ -1,7 +1,7 @@
 use crate::compositor::{self, Action};
 use crate::{calendar, clipboard, dock, launcher, quick_settings};
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib};
+use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,51 +17,6 @@ fn typing_key(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<char> {
         return None;
     }
     key.to_unicode().filter(|key| key.is_alphabetic())
-}
-
-fn track_input_region(window: &gtk::ApplicationWindow, widgets: [&gtk::Widget; 2]) {
-    let widgets = widgets.map(|widget| widget.downgrade());
-    window.connect_realize(move |window| {
-        let (Some(surface), Some(clock)) = (window.surface(), window.frame_clock()) else {
-            return;
-        };
-        surface.set_input_region(&cairo::Region::create());
-        let window_weak = window.downgrade();
-        let widgets = widgets.clone();
-        let previous = RefCell::new(Vec::new());
-        let handler = clock.connect_local("layout", true, move |_| {
-            if let Some(window) = window_weak.upgrade() {
-                let bounds: Vec<_> = widgets
-                    .iter()
-                    .filter_map(glib::WeakRef::upgrade)
-                    .filter(|widget| widget.is_mapped())
-                    .filter_map(|widget| widget.compute_bounds(&window))
-                    .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
-                    .map(|rect| {
-                        let x = rect.x().floor();
-                        let y = rect.y().floor();
-                        cairo::RectangleInt::new(
-                            x as i32,
-                            y as i32,
-                            ((rect.x() + rect.width()).ceil() - x) as i32,
-                            ((rect.y() + rect.height()).ceil() - y) as i32,
-                        )
-                    })
-                    .collect();
-                if *previous.borrow() != bounds {
-                    surface.set_input_region(&cairo::Region::create_rectangles(&bounds));
-                    previous.replace(bounds);
-                }
-            }
-            None
-        });
-        let handler = RefCell::new(Some(handler));
-        window.connect_unrealize(move |_| {
-            if let Some(handler) = handler.take() {
-                clock.disconnect(handler);
-            }
-        });
-    });
 }
 
 fn open_launcher(app: &gtk::Application, monitor: &gdk::Monitor, query: &str) {
@@ -120,7 +75,7 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     contents.append(&gtk::Box::builder().vexpand(true).build());
     contents.append(&dock);
     window.set_child(Some(&contents));
-    track_input_region(&window, [search.upcast_ref(), dock.upcast_ref()]);
+    crate::input_region::track(&window, &[search.upcast_ref(), dock.upcast_ref()]);
 
     let weak_app = app.downgrade();
     let target = monitor.clone();
