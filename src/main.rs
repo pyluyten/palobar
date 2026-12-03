@@ -22,6 +22,7 @@ mod style;
 mod tray;
 mod wayland_workspaces;
 mod workspace_dialog;
+mod workspace_preview;
 
 use gtk::glib::ExitCode;
 use gtk::prelude::*;

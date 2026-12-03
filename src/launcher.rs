@@ -381,9 +381,14 @@ impl Launcher {
             drag.connect_prepare(move |_, _, _| {
                 let launcher = weak.upgrade()?;
                 let index = launcher.grids[grid_index].tiles[slot].index.get()?;
-                Some(gdk::ContentProvider::for_value(
-                    &launcher.apps[index].id.as_str().to_value(),
-                ))
+                let app = &launcher.apps[index];
+                Some(gdk::ContentProvider::new_union(&[
+                    gdk::ContentProvider::for_value(&app.id.as_str().to_value()),
+                    gdk::ContentProvider::for_value(
+                        &crate::workspace_preview::DraggedApplication(app.desktop.clone())
+                            .to_value(),
+                    ),
+                ]))
             });
             let icon = tile.icon.downgrade();
             drag.connect_drag_begin(move |drag, _| {
@@ -675,6 +680,9 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     let dock = dock::widget(&window, ApplicationsButton::Hide);
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
+    let workspaces = crate::workspace_preview::build(&window, monitor, overview);
+    workspaces.set_margin_top(8);
+    container.append(&workspaces);
     container.append(&launcher.empty);
     launcher.filter(query);
     let animated_grid = crate::animation::slide_up(&grid_row, gtk::Align::Center);
@@ -682,7 +690,9 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     animated_grid.set_valign(gtk::Align::Center);
     let app_pages = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .valign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .spacing(16)
+        .margin_bottom(56)
         .vexpand(true)
         .build();
     app_pages.append(&animated_grid);
@@ -694,6 +704,7 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
         &window,
         &[
             search.upcast_ref(),
+            workspaces.upcast_ref(),
             grid_row.upcast_ref(),
             launcher.dots.upcast_ref(),
             dock.upcast_ref(),

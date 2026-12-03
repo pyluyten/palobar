@@ -516,7 +516,7 @@ impl Dialog {
     }
 }
 
-fn window_icon(window: &Window, display: &gdk::Display) -> gtk::Image {
+pub(crate) fn window_icon(window: &Window, display: &gdk::Display) -> gtk::Image {
     let app = window.app_id.as_deref().and_then(|id| {
         if id.ends_with(".desktop") {
             gio::DesktopAppInfo::new(id)

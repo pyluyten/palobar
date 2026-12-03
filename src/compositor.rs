@@ -460,6 +460,10 @@ pub(crate) struct Live {
 }
 
 impl Live {
+    pub(crate) fn with_state(&self, callback: impl FnOnce(&State)) {
+        callback(&self.state.borrow());
+    }
+
     pub fn overview_open(&self) -> bool {
         self.state.borrow().overview_open
     }
