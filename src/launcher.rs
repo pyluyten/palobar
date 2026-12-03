@@ -522,6 +522,16 @@ pub(crate) fn corner_ripple(origin: &'static str, right: bool, bottom: bool) -> 
 }
 
 pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overview: bool) {
+    build_launcher(app, monitor, query, overview, false);
+}
+
+fn build_launcher(
+    app: &gtk::Application,
+    monitor: &gdk::Monitor,
+    query: &str,
+    overview: bool,
+    hot_corner: bool,
+) {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Applications")
@@ -699,7 +709,14 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     app_pages.append(&launcher.dots);
     container.append(&app_pages);
     container.append(&dock);
-    window.set_child(Some(&container));
+    if hot_corner {
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&container));
+        overlay.add_overlay(&corner_ripple("hot-corner", false, false));
+        window.set_child(Some(&overlay));
+    } else {
+        window.set_child(Some(&container));
+    }
     crate::input_region::track(
         &window,
         &[
@@ -838,8 +855,10 @@ fn request(app: &gtk::Application, mode: &str, index: u32, query: &str) -> glib:
     }
 }
 
-pub(crate) fn toggle_on_monitor(app: &gtk::Application, index: u32) {
-    request(app, "toggle-launcher", index, "");
+pub(crate) fn open_from_hot_corner(app: &gtk::Application, monitor: &gdk::Monitor) {
+    if window(app).is_none() {
+        build_launcher(app, monitor, "", false, true);
+    }
 }
 
 pub fn register_panel_action(app: &gtk::Application) {

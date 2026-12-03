@@ -125,8 +125,8 @@ fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
         .into_iter()
         .map(|(right, bottom)| {
             let probe = gtk::Box::builder()
-                .width_request(8)
-                .height_request(8)
+                .width_request(crate::bar::HOT_CORNER_SIZE)
+                .height_request(crate::bar::HOT_CORNER_SIZE)
                 .halign(if right {
                     gtk::Align::End
                 } else {

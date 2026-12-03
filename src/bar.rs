@@ -134,11 +134,12 @@ fn volume_icon() -> &'static str {
     quick_settings::volume_icon(&String::from_utf8_lossy(&output.stdout))
 }
 
+pub(crate) const HOT_CORNER_SIZE: i32 = 12;
 const HOT_CORNER_CLASS: &str = "palobar-hot-corner";
 pub(crate) const HOT_CORNER_KEY: &str = "launcherHotCorner";
 
-fn install_hot_corner(app: &Application, monitor: &gdk::Monitor, index: u32) {
-    const SIZE: i32 = 8;
+fn install_hot_corner(app: &Application, monitor: &gdk::Monitor) {
+    const SIZE: i32 = HOT_CORNER_SIZE;
     let target = gtk::DrawingArea::builder()
         .content_width(SIZE)
         .content_height(SIZE)
@@ -174,11 +175,10 @@ fn install_hot_corner(app: &Application, monitor: &gdk::Monitor, index: u32) {
     let motion = gtk::EventControllerMotion::new();
     motion.set_propagation_phase(gtk::PropagationPhase::Capture);
     let app = app.downgrade();
+    let monitor = monitor.clone();
     motion.connect_enter(move |_, _, _| {
         if let Some(app) = app.upgrade() {
-            if launcher::window(&app).is_none() {
-                launcher::toggle_on_monitor(&app, index);
-            }
+            launcher::open_from_hot_corner(&app, &monitor);
         }
     });
     window.add_controller(motion);
@@ -594,7 +594,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                             ));
                         }
                         if settings.hot_corner {
-                            install_hot_corner(&app, &monitor, index);
+                            install_hot_corner(&app, &monitor);
                         }
                     }
                 }
