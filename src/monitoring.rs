@@ -69,8 +69,15 @@ pub(crate) fn controls() -> gtk::Box {
     status.add_css_class("error");
     status.set_visible(false);
     let buttons = METRICS.map(|(key, name, _)| {
-        let button = gtk::CheckButton::with_label(name);
-        content.append(&button);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let label = gtk::Label::new(Some(name));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        let button = gtk::Switch::builder().valign(gtk::Align::Center).build();
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        row.append(&button);
+        content.append(&row);
         (key, button)
     });
     content.append(&status);
@@ -79,7 +86,7 @@ pub(crate) fn controls() -> gtk::Box {
         let key = *key;
         let syncing = syncing.clone();
         let status = status.downgrade();
-        button.connect_toggled(move |button| {
+        button.connect_active_notify(move |button| {
             if syncing.get() {
                 return;
             }
@@ -220,6 +227,7 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
     menu.append(&controls());
     menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let open = gtk::Button::with_label("Open System Monitor");
+    open.add_css_class("qs-mini-pill");
     let error = gtk::Label::new(None);
     error.set_wrap(true);
     error.add_css_class("error");
@@ -244,6 +252,16 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
     menu.append(&error);
     popover.set_child(Some(&menu));
     button.set_popover(Some(&popover));
+    let right_click = gtk::GestureClick::builder()
+        .button(gtk::gdk::BUTTON_SECONDARY)
+        .build();
+    right_click.connect_pressed(|gesture, _, _, _| {
+        if let Some(button) = gesture.widget().and_downcast::<gtk::MenuButton>() {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            button.popup();
+        }
+    });
+    button.add_controller(right_click);
     let applet = Applet {
         button: button.downgrade(),
         indicators: indicators.downgrade(),

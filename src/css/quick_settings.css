@@ -19,7 +19,7 @@ window.quick-settings-window { background: transparent; color: #f6f5f4; font: 13
 }
 .qs-icon-btn { padding: 6px; }
 .qs-icon-btn, .qs-ap-item, .qs-power-item { background: transparent; }
-.qs-card button:hover { background: rgba(255, 255, 255, 0.12); }
+.qs-card button:hover, .monitoring-menu .qs-mini-pill:hover { background: rgba(255, 255, 255, 0.12); }
 .qs-card button.active { background: @palobar_accent; }
 .qs-card button:disabled, .qs-icon-btn.muted { color: #aaa; }
 .qs-toggle-pill, .qs-mini-pill { padding: 10px 14px; }

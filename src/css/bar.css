@@ -8,8 +8,6 @@ window.panel-window { background: transparent; color: #f6f5f4; font-family: Cant
 .monitoring-button > button:active,
 .monitoring-button > button:checked { background: transparent; box-shadow: none; }
 popover.monitoring-menu > contents, popover.monitoring-menu > arrow { background: #242429; color: #f6f5f4; border: 1px solid #494950; }
-popover.monitoring-menu button { background: #131316f2; color: #f6f5f4; }
-popover.monitoring-menu button:hover { background: #484851; }
 .panel-button:hover { background-color: rgba(255,255,255,0.14); }
 .panel-button.open { background-color: rgba(255,255,255,0.22); }
 .panel-left, .panel-right { background: transparent; }
