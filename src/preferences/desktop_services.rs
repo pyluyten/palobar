@@ -52,12 +52,107 @@ async fn session_bus_names(method: &str) -> Result<Vec<String>, glib::Error> {
     Ok(reply.child_get(0))
 }
 
-pub(super) fn applications() -> gtk::ScrolledWindow {
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.add_css_class("prefs-page-body");
+fn applications_subpage(stack: &gtk::Stack, title: &str) -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.add_css_class("prefs-page-body");
+    let back = gtk::Button::from_icon_name("go-previous-symbolic");
+    back.set_tooltip_text(Some("Back to Applications"));
+    back.update_property(&[gtk::accessible::Property::Label("Back to Applications")]);
+    back.set_halign(gtk::Align::Start);
+    let stack = stack.downgrade();
+    back.connect_clicked(move |_| {
+        if let Some(stack) = stack.upgrade() {
+            stack.set_visible_child_name("home");
+        }
+    });
+    page.append(&back);
+    page.append(&label(title, "prefs-group-title"));
+    page
+}
 
-    body.append(&label("Desktop Portals", "prefs-group-title"));
-    body.append(&status(&body, || async {
+fn application_row(group: &gtk::Box, title: &str, app: Option<gio::AppInfo>) {
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    row.add_css_class("prefs-row");
+    row.append(&label(title, "prefs-row-title"));
+    let detail = app.map_or_else(
+        || "No default application is set".to_owned(),
+        |app| {
+            let mut detail = app.display_name().to_string();
+            if let Some(id) = app.id() {
+                detail.push_str(" · ");
+                detail.push_str(id.as_str());
+            }
+            detail
+        },
+    );
+    let detail = label(&detail, "prefs-muted");
+    detail.set_selectable(true);
+    row.append(&detail);
+    group.append(&row);
+}
+
+fn default_applications(page: &gtk::Box) {
+    page.append(&label("XDG Defaults", "prefs-group-title"));
+    let xdg = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    xdg.add_css_class("prefs-group");
+    application_row(
+        &xdg,
+        "Web Browser · HTTP",
+        gio::AppInfo::default_for_uri_scheme("http"),
+    );
+    application_row(
+        &xdg,
+        "Web Browser · HTTPS",
+        gio::AppInfo::default_for_uri_scheme("https"),
+    );
+    application_row(
+        &xdg,
+        "Text Editor · text/plain",
+        gio::AppInfo::default_for_type("text/plain", false),
+    );
+    application_row(
+        &xdg,
+        "File Manager · inode/directory",
+        gio::AppInfo::default_for_type("inode/directory", false),
+    );
+    application_row(
+        &xdg,
+        "Email · mailto",
+        gio::AppInfo::default_for_uri_scheme("mailto"),
+    );
+    if let Some(row) = xdg.last_child().and_downcast::<gtk::Box>() {
+        row.add_css_class("last");
+    }
+    page.append(&xdg);
+
+    page.append(&label("Environment Variables", "prefs-group-title"));
+    let environment = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    environment.add_css_class("prefs-group");
+    for (index, name) in ["SHELL", "EDITOR", "TERMINAL", "VISUAL", "BROWSER"]
+        .into_iter()
+        .enumerate()
+    {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        row.add_css_class("prefs-row");
+        if index == 4 {
+            row.add_css_class("last");
+        }
+        row.append(&label(name, "prefs-row-title"));
+        let value = std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Not set".to_owned());
+        let detail = label(&value, "prefs-muted");
+        detail.set_selectable(true);
+        row.append(&detail);
+        environment.append(&row);
+    }
+    page.append(&environment);
+}
+
+fn portals_page(page: &gtk::Box) {
+    page.append(&label("Desktop Portals", "prefs-group-title"));
+    let portal_status = status(page, || async {
         let (Ok(running), Ok(activatable)) = (
             session_bus_names("ListNames").await,
             session_bus_names("ListActivatableNames").await,
@@ -65,22 +160,85 @@ pub(super) fn applications() -> gtk::ScrolledWindow {
             return "Could not check desktop portals on the session bus.".into();
         };
         portal_status(&running, &activatable)
-    }));
+    });
+    portal_status.remove_css_class("prefs-muted");
+    portal_status.add_css_class("portal-status");
+    portal_status.set_selectable(true);
+    page.append(&portal_status);
     if matches!(
         crate::compositor::detected_kind(),
         Some(crate::compositor::Kind::Sway)
     ) {
-        body.append(&label(
+        page.append(&label(
             "Application Activation Environment",
             "prefs-group-title",
         ));
-        body.append(&status(&body, activation_environment_status));
+        let activation_status = status(page, activation_environment_status);
+        activation_status.remove_css_class("prefs-muted");
+        activation_status.add_css_class("portal-status");
+        activation_status.set_selectable(true);
+        page.append(&activation_status);
     }
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(&body)
-        .build()
+}
+
+fn applications_menu_button(stack: &gtk::Stack, menu: &gtk::Box, id: &'static str, title: &str) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.append(&gtk::Image::from_icon_name(
+        "application-x-executable-symbolic",
+    ));
+    let title_label = label(title, "prefs-row-title");
+    title_label.set_hexpand(true);
+    row.append(&title_label);
+    row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("flat");
+    button.add_css_class("prefs-row");
+    let stack = stack.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(stack) = stack.upgrade() {
+            stack.set_visible_child_name(id);
+        }
+    });
+    menu.append(&button);
+}
+
+pub(super) fn applications() -> gtk::Stack {
+    let stack = gtk::Stack::builder().vhomogeneous(false).build();
+    let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    home.add_css_class("prefs-page-body");
+    let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    menu.add_css_class("prefs-group");
+    applications_menu_button(&stack, &menu, "defaults", "Default Applications");
+    applications_menu_button(&stack, &menu, "portals", "Desktop Portals");
+    if let Some(row) = menu.last_child().and_downcast::<gtk::Box>() {
+        row.add_css_class("last");
+    }
+    home.append(&menu);
+    stack.add_named(&home, Some("home"));
+
+    let defaults = applications_subpage(&stack, "Default Applications");
+    default_applications(&defaults);
+    stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&defaults)
+            .build(),
+        Some("defaults"),
+    );
+
+    let portals = applications_subpage(&stack, "Desktop Portals");
+    portals_page(&portals);
+    stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&portals)
+            .build(),
+        Some("portals"),
+    );
+    stack.set_visible_child_name("home");
+    stack
 }
 
 pub(super) async fn password_keyring_status() -> String {
