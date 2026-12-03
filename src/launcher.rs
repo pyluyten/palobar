@@ -565,14 +565,7 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
         .margin_end(18)
         .width_request(1020.min(geometry.width() - 36))
         .build();
-    let dock = dock::widget(
-        &window,
-        if overview {
-            ApplicationsButton::Hide
-        } else {
-            ApplicationsButton::Hidden
-        },
-    );
+    let dock = dock::widget(&window, ApplicationsButton::Hide);
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
     container.append(&launcher.empty);

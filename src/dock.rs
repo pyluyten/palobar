@@ -159,7 +159,6 @@ struct ItemKey {
 
 #[derive(Clone)]
 pub enum ApplicationsButton {
-    Hidden,
     Show,
     OpenOverview(Rc<dyn Fn()>),
     Hide,
@@ -478,9 +477,6 @@ fn rebuild(dock: &DockRef) {
         );
     }
     let mode = dock.borrow().applications.clone();
-    if matches!(mode, ApplicationsButton::Hidden) {
-        return;
-    }
     let hide = matches!(mode, ApplicationsButton::Hide);
     let image = gtk::Image::from_icon_name("view-app-grid-symbolic");
     image.set_pixel_size(48);
@@ -501,10 +497,9 @@ fn rebuild(dock: &DockRef) {
                 ApplicationsButton::Hide => window.close(),
                 ApplicationsButton::OpenOverview(open) => open(),
                 ApplicationsButton::Show => match crate::launcher::launch() {
-                    Ok(()) => window.close(),
+                    Ok(()) => {}
                     Err(error) => report(error),
                 },
-                ApplicationsButton::Hidden => {}
             }
         }
     });
