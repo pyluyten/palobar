@@ -257,19 +257,21 @@ impl Drawer {
         let watch_error =
             missing_tools().or_else(|| WATCH_ERROR.with(|error| error.borrow().clone()));
         let error = self.error.borrow();
-        self.status.set_visible(watch_error.is_some() || error.is_some() || !matches);
+        self.status
+            .set_visible(watch_error.is_some() || error.is_some() || !matches);
         self.status.set_vexpand(!matches);
-        self.message.set_text(if let Some(error) = watch_error.as_deref() {
-            error
-        } else if let Some(error) = *error {
-            error
-        } else if self.busy.get() {
-            "Loading clipboard history…"
-        } else if rows.is_empty() {
-            "Clipboard is empty"
-        } else {
-            "No matching entries"
-        });
+        self.message
+            .set_text(if let Some(error) = watch_error.as_deref() {
+                error
+            } else if let Some(error) = *error {
+                error
+            } else if self.busy.get() {
+                "Loading clipboard history…"
+            } else if rows.is_empty() {
+                "Clipboard is empty"
+            } else {
+                "No matching entries"
+            });
     }
 
     fn active(self: &Rc<Self>, action: Action) {
