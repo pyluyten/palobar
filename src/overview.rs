@@ -74,7 +74,10 @@ fn capture(app: &gtk::Application, monitor: &gdk::Monitor, index: u32) -> gtk::A
     contents.append(&search);
     contents.append(&gtk::Box::builder().vexpand(true).build());
     contents.append(&dock);
-    window.set_child(Some(&contents));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&contents));
+    overlay.add_overlay(&launcher::ripple_overlay("overview"));
+    window.set_child(Some(&overlay));
     crate::input_region::track(&window, &[search.upcast_ref(), dock.upcast_ref()]);
 
     let weak_app = app.downgrade();

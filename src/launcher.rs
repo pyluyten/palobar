@@ -409,6 +409,98 @@ fn arrow(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
+pub(crate) fn ripple_overlay(origin: &'static str) -> gtk::DrawingArea {
+    const SIZE: i32 = 184;
+    const DURATION_US: i64 = 1_450_000;
+    let started = Rc::new(Cell::new(None::<i64>));
+    let drawn = Rc::new(Cell::new(false));
+    let timer_started = Rc::new(Cell::new(false));
+    let ripple = gtk::DrawingArea::builder()
+        .content_width(SIZE)
+        .content_height(SIZE)
+        .halign(gtk::Align::Start)
+        .valign(gtk::Align::Start)
+        .can_target(false)
+        .build();
+    ripple.set_overflow(gtk::Overflow::Hidden);
+    let draw_started = started.clone();
+    let draw_drawn = drawn.clone();
+    ripple.set_draw_func(move |_, context, width, height| {
+        let Some(started) = draw_started.get() else {
+            return;
+        };
+        let elapsed = glib::monotonic_time() - started;
+        if !draw_drawn.replace(true) && std::env::var_os("PALOBAR_DEBUG_RIPPLES").is_some() {
+            eprintln!("[palobar ripple:{origin}] first draw: {width}x{height}, t={elapsed}us");
+        }
+        let scale = f64::from(width.min(height)) / f64::from(SIZE);
+        context.scale(scale, scale);
+        for (delay, duration, start_scale, start_opacity, final_scale) in [
+            (0_i64, 830_i64, 0.25_f64, 1.0_f64, 1.5_f64),
+            (50, 1000, 0.0, 0.7, 1.25),
+            (350, 1000, 0.0, 0.3, 1.0),
+        ] {
+            let progress =
+                ((elapsed - delay * 1000) as f64 / (duration * 1000) as f64).clamp(0.0, 1.0);
+            if elapsed < delay * 1000 || progress >= 1.0 {
+                continue;
+            }
+            let eased_scale = progress * (2.0 - progress);
+            let current_scale = start_scale + (final_scale - start_scale) * eased_scale;
+            let opacity = start_opacity * (1.0 - progress).powi(2);
+            let radius = 92.0 * current_scale;
+            context.set_line_width((18.0 * current_scale).max(1.0));
+            context.set_source_rgba(0.9, 0.93, 0.98, opacity * 0.58);
+            context.arc(0.0, 0.0, radius, 0.0, std::f64::consts::TAU);
+            let _ = context.stroke();
+        }
+    });
+    ripple.connect_map({
+        let started = started.clone();
+        let timer_started = timer_started.clone();
+        let weak = ripple.downgrade();
+        move |ripple| {
+            if timer_started.replace(true) {
+                return;
+            }
+            let now = glib::monotonic_time();
+            started.set(Some(now));
+            if std::env::var_os("PALOBAR_DEBUG_RIPPLES").is_some() {
+                eprintln!("[palobar ripple:{origin}] mapped; animation started");
+            }
+            ripple.queue_draw();
+            let started = started.clone();
+            let weak = weak.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+                let Some(ripple) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let Some(started) = started.get() else {
+                    return glib::ControlFlow::Break;
+                };
+                if glib::monotonic_time() - started >= DURATION_US {
+                    ripple.queue_draw();
+                    if std::env::var_os("PALOBAR_DEBUG_RIPPLES").is_some() {
+                        eprintln!("[palobar ripple:{origin}] animation finished");
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                ripple.queue_draw();
+                glib::ControlFlow::Continue
+            });
+        }
+    });
+    ripple.connect_unmap(move |ripple| {
+        if std::env::var_os("PALOBAR_DEBUG_RIPPLES").is_some() {
+            eprintln!(
+                "[palobar ripple:{origin}] unmapped; visible={}",
+                ripple.is_visible()
+            );
+        }
+    });
+    ripple
+}
+
 pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overview: bool) {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -582,7 +674,14 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     app_pages.append(&launcher.dots);
     container.append(&app_pages);
     container.append(&dock);
-    window.set_child(Some(&container));
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&container));
+    overlay.add_overlay(&ripple_overlay(if overview {
+        "overview-launcher"
+    } else {
+        "launcher"
+    }));
+    window.set_child(Some(&overlay));
     crate::input_region::track(
         &window,
         &[
