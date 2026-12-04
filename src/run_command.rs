@@ -248,7 +248,31 @@ fn submit_command(command: &str, in_terminal: bool, window: &ApplicationWindow) 
     window.close();
 }
 
+type CompletionTarget = Box<dyn FnOnce(Vec<String>)>;
+
+thread_local! {
+    static COMPLETION_TARGET: RefCell<Option<CompletionTarget>> = RefCell::default();
+}
+
+fn load_completions(target: CompletionTarget) {
+    // A rapid reopen can use the scan already in progress.
+    let start = COMPLETION_TARGET.with_borrow_mut(|pending| pending.replace(target).is_none());
+    if start {
+        glib::spawn_future_local(async {
+            let result = gio::spawn_blocking(collect_path_executables).await;
+            let target = COMPLETION_TARGET.with_borrow_mut(Option::take);
+            if let Some(target) = target {
+                target(result.unwrap_or_default());
+            }
+        });
+    }
+}
+
 fn build_window(app: &Application) {
+    if let Some(window) = app.windows().into_iter().find(|window| window.is_visible()) {
+        window.present();
+        return;
+    }
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Run a command")
@@ -285,7 +309,7 @@ fn build_window(app: &Application) {
         .build();
     list.add_css_class("run-completions");
 
-    let executables = Rc::new(collect_path_executables());
+    let executables = Rc::new(RefCell::new(Vec::new()));
     let history = Rc::new(history::load_history());
     let state = Rc::new(RefCell::new(RunState::default()));
 
@@ -314,7 +338,7 @@ fn build_window(app: &Application) {
         render_matches(
             &entry.text(),
             &changed_list,
-            &changed_executables,
+            &changed_executables.borrow(),
             &changed_state,
         );
     });
@@ -381,7 +405,7 @@ fn build_window(app: &Application) {
                 1,
                 &key_entry,
                 &key_list,
-                &key_executables,
+                &key_executables.borrow(),
                 &key_state,
                 &key_history,
             )
@@ -393,7 +417,7 @@ fn build_window(app: &Application) {
                 -1,
                 &key_entry,
                 &key_list,
-                &key_executables,
+                &key_executables.borrow(),
                 &key_state,
                 &key_history,
             )
@@ -443,6 +467,25 @@ fn build_window(app: &Application) {
 
     window.present();
     entry.grab_focus();
+    let (entry, list, state, executables) = (
+        entry.downgrade(),
+        list.downgrade(),
+        Rc::downgrade(&state),
+        Rc::downgrade(&executables),
+    );
+    load_completions(Box::new(move |commands| {
+        if let (Some(entry), Some(list), Some(state), Some(executables)) = (
+            entry.upgrade(),
+            list.upgrade(),
+            state.upgrade(),
+            executables.upgrade(),
+        ) {
+            executables.replace(commands);
+            if entry.is_mapped() && state.borrow().history_index < 0 {
+                render_matches(&entry.text(), &list, &executables.borrow(), &state);
+            }
+        }
+    }));
 }
 
 fn install_style(app: &Application) {

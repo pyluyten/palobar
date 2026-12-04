@@ -162,45 +162,44 @@ fn application_row(
     group.append(&row);
 }
 
-fn default_applications(page: &gtk::Box) {
+fn default_applications(page: &gtk::Box, apps: &[(String, String)]) {
     page.append(&label("XDG Defaults", "prefs-group-title"));
     let xdg = gtk::Box::new(gtk::Orientation::Vertical, 0);
     xdg.add_css_class("prefs-group");
-    let apps = desktop_app_options();
     application_row(
         &xdg,
         "Web Browser · HTTP",
         "x-scheme-handler/http",
         gio::AppInfo::default_for_uri_scheme("http"),
-        &apps,
+        apps,
     );
     application_row(
         &xdg,
         "Web Browser · HTTPS",
         "x-scheme-handler/https",
         gio::AppInfo::default_for_uri_scheme("https"),
-        &apps,
+        apps,
     );
     application_row(
         &xdg,
         "Text Editor · text/plain",
         "text/plain",
         gio::AppInfo::default_for_type("text/plain", false),
-        &apps,
+        apps,
     );
     application_row(
         &xdg,
         "File Manager · inode/directory",
         "inode/directory",
         gio::AppInfo::default_for_type("inode/directory", false),
-        &apps,
+        apps,
     );
     application_row(
         &xdg,
         "Email · mailto",
         "x-scheme-handler/mailto",
         gio::AppInfo::default_for_uri_scheme("mailto"),
-        &apps,
+        apps,
     );
     if let Some(row) = xdg.last_child().and_downcast::<gtk::Box>() {
         row.add_css_class("last");
@@ -306,7 +305,30 @@ pub(super) fn applications() -> gtk::Stack {
     stack.add_named(&home, Some("home"));
 
     let defaults = applications_subpage(&stack, "Default Applications");
-    default_applications(&defaults);
+    let loading = label("Loading installed applications…", "prefs-muted");
+    defaults.append(&loading);
+    defaults.connect_map({
+        let loading = loading.downgrade();
+        let started = Cell::new(false);
+        move |page| {
+            if started.replace(true) {
+                return;
+            }
+            let (page, loading) = (page.downgrade(), loading.clone());
+            glib::spawn_future_local(async move {
+                let apps = gio::spawn_blocking(desktop_app_options).await;
+                if let (Some(page), Some(loading)) = (page.upgrade(), loading.upgrade()) {
+                    match apps {
+                        Ok(apps) => {
+                            page.remove(&loading);
+                            default_applications(&page, &apps);
+                        }
+                        Err(_) => loading.set_text("Could not load installed applications."),
+                    }
+                }
+            });
+        }
+    });
     stack.add_named(
         &gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)

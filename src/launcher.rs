@@ -12,9 +12,10 @@ const OVERVIEW_CLASS: &str = "overview-launcher";
 const APP_ID: &str = "io.Astal.Palobar.RustLauncher";
 
 struct App {
-    desktop: gio::DesktopAppInfo,
-    id: glib::GString,
-    name: glib::GString,
+    id: String,
+    name: String,
+    icon: Option<String>,
+    description: Option<String>,
     folded: String,
     terms: Vec<String>,
 }
@@ -40,16 +41,89 @@ fn installed_apps() -> Vec<App> {
             terms.extend(desktop.generic_name().map(|value| value.to_lowercase()));
             terms.extend(desktop.description().map(|value| value.to_lowercase()));
             Some(App {
-                desktop,
-                id,
+                id: id.into(),
                 folded: name.to_lowercase(),
-                name,
+                name: name.into(),
+                icon: desktop
+                    .icon()
+                    .and_then(|icon| icon.to_string())
+                    .map(Into::into),
+                description: desktop.description().map(Into::into),
                 terms,
             })
         })
         .collect();
     apps.sort_by(|a, b| a.folded.cmp(&b.folded).then_with(|| a.id.cmp(&b.id)));
     apps
+}
+
+type CatalogTarget = (std::rc::Weak<Launcher>, glib::WeakRef<gtk::Entry>);
+
+#[derive(Default)]
+struct Catalog {
+    apps: Option<Rc<[App]>>,
+    targets: Vec<CatalogTarget>,
+    loading: bool,
+    invalidated: bool,
+    monitor: Option<gio::AppInfoMonitor>,
+}
+
+thread_local! {
+    static CATALOG: RefCell<Catalog> = RefCell::default();
+}
+
+fn load_catalog(launcher: &Rc<Launcher>, entry: &gtk::Entry) {
+    let start = CATALOG.with_borrow_mut(|catalog| {
+        if catalog.monitor.is_none() {
+            let monitor = gio::AppInfoMonitor::get();
+            monitor.connect_changed(|_| {
+                CATALOG.with_borrow_mut(|catalog| {
+                    catalog.apps = None;
+                    catalog.invalidated = catalog.loading;
+                });
+            });
+            catalog.monitor = Some(monitor);
+        }
+        if let Some(apps) = &catalog.apps {
+            launcher.set_apps(apps.clone(), &entry.text());
+            return false;
+        }
+        catalog
+            .targets
+            .retain(|(launcher, _)| launcher.strong_count() != 0);
+        catalog
+            .targets
+            .push((Rc::downgrade(launcher), entry.downgrade()));
+        !std::mem::replace(&mut catalog.loading, true)
+    });
+    if start {
+        glib::spawn_future_local(async {
+            loop {
+                let result = gio::spawn_blocking(installed_apps).await;
+                let delivery = CATALOG.with_borrow_mut(|catalog| {
+                    if std::mem::take(&mut catalog.invalidated) && !catalog.targets.is_empty() {
+                        return None;
+                    }
+                    catalog.loading = false;
+                    let apps: Option<Rc<[App]>> = result.ok().map(Rc::from);
+                    catalog.apps = apps.clone();
+                    Some((
+                        apps.unwrap_or_default(),
+                        std::mem::take(&mut catalog.targets),
+                    ))
+                });
+                if let Some((apps, targets)) = delivery {
+                    for (launcher, entry) in targets {
+                        if let (Some(launcher), Some(entry)) = (launcher.upgrade(), entry.upgrade())
+                        {
+                            launcher.set_apps(apps.clone(), &entry.text());
+                        }
+                    }
+                    break;
+                }
+            }
+        });
+    }
 }
 
 fn score(text: &str, query: &str) -> Option<usize> {
@@ -172,7 +246,7 @@ impl Grid {
 
 struct Launcher {
     window: glib::WeakRef<gtk::ApplicationWindow>,
-    apps: Vec<App>,
+    apps: RefCell<Option<Rc<[App]>>>,
     icon_theme: gtk::IconTheme,
     scale: i32,
     icon_size: i32,
@@ -194,17 +268,22 @@ impl Launcher {
             return;
         };
         let context = gtk::prelude::WidgetExt::display(&window).app_launch_context();
-        match self.apps[index].desktop.launch(&[], Some(&context)) {
+        let apps = self.apps.borrow();
+        let Some(app) = apps.as_deref().and_then(|apps| apps.get(index)) else {
+            return;
+        };
+        let Some(desktop) = gio::DesktopAppInfo::new(&app.id) else {
+            return;
+        };
+        match desktop.launch(&[], Some(&context)) {
             Ok(()) => window.close(),
-            Err(error) => eprintln!(
-                "[launcher] Could not launch {}: {error}",
-                self.apps[index].name
-            ),
+            Err(error) => eprintln!("[launcher] Could not launch {}: {error}", app.name),
         }
     }
 
     fn fill(&self) {
         let grid = &self.grids[self.active_grid.get()];
+        let apps = self.apps.borrow();
         let results = self.results.borrow();
         let start = self.current_page.get() * grid.tiles.len();
         grid.root.unselect_all();
@@ -213,11 +292,11 @@ impl Launcher {
             if tile.index.replace(index) == index {
                 continue;
             }
-            if let Some(index) = index {
-                let app = &self.apps[index];
+            if let Some(app) = index.and_then(|index| apps.as_deref()?.get(index)) {
                 let icon = app
-                    .desktop
-                    .icon()
+                    .icon
+                    .as_deref()
+                    .and_then(|icon| gio::Icon::for_string(icon).ok())
                     .unwrap_or_else(|| gio::ThemedIcon::new("application-x-executable").upcast());
                 let paintable = self.icon_theme.lookup_by_gicon(
                     &icon,
@@ -228,9 +307,8 @@ impl Launcher {
                 );
                 tile.icon.set_paintable(Some(&paintable));
                 tile.label.set_text(&app.name);
-                let tooltip = app.desktop.description();
-                tile.child
-                    .set_tooltip_text(tooltip.as_deref().or(Some(&app.name)));
+                let tooltip = app.description.as_deref();
+                tile.child.set_tooltip_text(tooltip.or(Some(&app.name)));
             } else {
                 tile.icon.clear();
                 tile.label.set_text("");
@@ -241,7 +319,7 @@ impl Launcher {
         if let Some(first) = grid.tiles.first().filter(|tile| tile.index.get().is_some()) {
             grid.root.select_child(&first.child);
         }
-        self.empty.set_visible(results.is_empty());
+        self.empty.set_visible(apps.is_some() && results.is_empty());
     }
 
     fn update_pages(self: &Rc<Self>) {
@@ -351,8 +429,19 @@ impl Launcher {
         self.pending_filter.set(Some(source));
     }
 
+    fn set_apps(self: &Rc<Self>, apps: Rc<[App]>, text: &str) {
+        self.cancel_filter();
+        self.apps.replace(Some(apps));
+        self.filter(text);
+    }
+
     fn filter(self: &Rc<Self>, text: &str) {
-        self.results.replace(search(&self.apps, text));
+        let results = self
+            .apps
+            .borrow()
+            .as_deref()
+            .map_or_else(Vec::new, |apps| search(apps, text));
+        self.results.replace(results);
         self.current_page.set(0);
         self.fill();
         self.update_pages();
@@ -381,12 +470,13 @@ impl Launcher {
             drag.connect_prepare(move |_, _, _| {
                 let launcher = weak.upgrade()?;
                 let index = launcher.grids[grid_index].tiles[slot].index.get()?;
-                let app = &launcher.apps[index];
+                let apps = launcher.apps.borrow();
+                let app = apps.as_deref()?.get(index)?;
+                let desktop = gio::DesktopAppInfo::new(&app.id)?;
                 Some(gdk::ContentProvider::new_union(&[
                     gdk::ContentProvider::for_value(&app.id.as_str().to_value()),
                     gdk::ContentProvider::for_value(
-                        &crate::workspace_preview::DraggedApplication(app.desktop.clone())
-                            .to_value(),
+                        &crate::workspace_preview::DraggedApplication(desktop).to_value(),
                     ),
                 ]))
             });
@@ -575,7 +665,7 @@ fn build_launcher(
     empty.add_css_class("launcher-empty");
     let launcher = Rc::new(Launcher {
         window: window.downgrade(),
-        apps: installed_apps(),
+        apps: RefCell::default(),
         icon_theme: gtk::IconTheme::for_display(&monitor.display()),
         scale: monitor.scale_factor(),
         icon_size,
@@ -695,6 +785,7 @@ fn build_launcher(
     container.append(&workspaces);
     container.append(&launcher.empty);
     launcher.filter(query);
+    load_catalog(&launcher, &search);
     let animated_grid = crate::animation::slide_up(&grid_row, gtk::Align::Center);
     animated_grid.set_vexpand(false);
     animated_grid.set_valign(gtk::Align::Center);
