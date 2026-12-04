@@ -845,11 +845,6 @@ const AUTHENTICATION_AGENTS: &[AuthenticationAgent] = &[
         aliases: &["polkit-dumb-agent"],
         title: "PolicyKit Dumb Agent",
     },
-    AuthenticationAgent {
-        executable: "gnome-shell",
-        aliases: &["gnome-shell"],
-        title: "GNOME Shell PolicyKit Agent",
-    },
 ];
 
 #[derive(Default)]
