@@ -12,7 +12,9 @@ Key  principles : inform and let the user choose
 - analyze running services, no install - for example show which portals are running
 - parse compositor config, no change. The user is the one who writes config.
 
-Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css.
+Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css, like the bar below (but ALL css is available, despite I shall rationalize those too many files).
+
+![bar](screenshot/css.png)
 
 # What
 
