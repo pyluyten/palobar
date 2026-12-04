@@ -15,6 +15,59 @@ thread_local! {
     static STYLES: RefCell<HashMap<&'static str, Style>> = RefCell::new(HashMap::new());
 }
 
+const DEFAULT_STYLES: &[(&str, &str)] = &[
+    ("bar.css", include_str!("css/bar.css")),
+    ("calendar.css", include_str!("css/calendar.css")),
+    ("clipboard.css", include_str!("css/clipboard.css")),
+    ("dock.css", include_str!("css/dock.css")),
+    ("launcher.css", include_str!("css/launcher.css")),
+    ("lockscreen.css", include_str!("css/lockscreen.css")),
+    ("notifications.css", include_str!("css/notifications.css")),
+    ("overview.css", include_str!("css/overview.css")),
+    ("preferences.css", include_str!("css/preferences.css")),
+    ("quick_settings.css", include_str!("css/quick_settings.css")),
+    ("run_command.css", include_str!("css/run_command.css")),
+    (
+        "workspace_dialog.css",
+        include_str!("css/workspace_dialog.css"),
+    ),
+];
+
+pub(crate) fn config_directory() -> std::path::PathBuf {
+    glib::user_config_dir().join("palobar")
+}
+
+pub(crate) fn copy_default_styles() -> std::io::Result<(usize, usize)> {
+    use std::io::Write;
+
+    let directory = config_directory();
+    std::fs::create_dir_all(&directory)?;
+    let mut copied = 0;
+    for (name, css) in DEFAULT_STYLES {
+        let path = directory.join(name);
+        let mut file = match std::fs::File::create_new(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(std::io::Error::other(format!(
+                    "{}: {error}",
+                    path.display()
+                )))
+            }
+        };
+        if let Err(error) = file.write_all(css.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(std::io::Error::other(format!(
+                "{}: {error}",
+                path.display()
+            )));
+        }
+        copied += 1;
+    }
+    Ok((copied, DEFAULT_STYLES.len() - copied))
+}
+
 fn user_provider(path: &Path) -> Option<gtk::CssProvider> {
     match std::fs::metadata(path) {
         Ok(_) => {}
@@ -58,7 +111,7 @@ fn user_provider(path: &Path) -> Option<gtk::CssProvider> {
 pub(crate) fn install(display: &gdk::Display, filename: &'static str, default: &str) -> bool {
     STYLES.with_borrow_mut(|styles| {
         let style = styles.entry(filename).or_insert_with(|| {
-            let path = glib::user_config_dir().join("palobar").join(filename);
+            let path = config_directory().join(filename);
             let user = user_provider(&path);
             let custom = user.is_some();
             let provider = user.unwrap_or_else(|| {

@@ -416,6 +416,62 @@ fn wallpaper(page: &gtk::Box, window: &gtk::ApplicationWindow, status: &gtk::Lab
     color_row.append(&color_button);
 }
 
+fn custom_styles(page: &gtk::Box) {
+    page.append(&label("Custom Styles", "prefs-group-title"));
+    page.append(&label(
+        "Copy the default CSS files to customize Palobar. Restart Palobar to load your changes.",
+        "prefs-muted",
+    ));
+    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let copy = gtk::Button::with_label("Copy Default CSS Files");
+    let open = gtk::Button::with_label("Open Configuration Folder");
+    for button in [&copy, &open] {
+        button.add_css_class("prefs-btn");
+        actions.append(button);
+    }
+    page.append(&actions);
+    let status = label("", "prefs-muted");
+    status.set_visible(false);
+    page.append(&status);
+
+    copy.connect_clicked({
+        let status = status.clone();
+        move |_| {
+            let message = match crate::style::copy_default_styles() {
+                Ok((copied, existing)) => {
+                    format!("CSS files copied: {copied}. Existing files kept: {existing}.")
+                }
+                Err(error) => format!("Could not copy the default CSS files. {error}"),
+            };
+            status.set_text(&message);
+            status.set_visible(true);
+        }
+    });
+    open.connect_clicked(move |button| {
+        let directory = crate::style::config_directory();
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            status.set_text(&format!("Could not open the configuration folder. {error}"));
+            status.set_visible(true);
+            return;
+        }
+        let uri = gio::File::for_path(directory).uri();
+        let context = button.display().app_launch_context();
+        let status = status.downgrade();
+        button.set_sensitive(false);
+        let button = button.downgrade();
+        glib::spawn_future_local(async move {
+            let result = gio::AppInfo::launch_default_for_uri_future(&uri, Some(&context)).await;
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(true);
+            }
+            if let (Err(error), Some(status)) = (result, status.upgrade()) {
+                status.set_text(&format!("Could not open the configuration folder. {error}"));
+                status.set_visible(true);
+            }
+        });
+    });
+}
+
 pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.add_css_class("prefs-page-body");
@@ -424,6 +480,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     page.append(&status);
     desktop_appearance(&page, &status);
     wallpaper(&page, window, &status);
+    custom_styles(&page);
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
