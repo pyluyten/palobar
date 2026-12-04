@@ -422,7 +422,12 @@ impl Tray {
 }
 
 pub fn start(app: &gtk::Application) -> Result<Tray, glib::Error> {
-    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+    let bus = app.dbus_connection().ok_or_else(|| {
+        glib::Error::new(
+            gio::IOErrorEnum::NotConnected,
+            "No session D-Bus connection",
+        )
+    })?;
     let node = gio::DBusNodeInfo::for_xml(WATCHER_XML)?;
     let items = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
     let object = bus
@@ -467,13 +472,18 @@ pub fn start(app: &gtk::Application) -> Result<Tray, glib::Error> {
                     );
                     return;
                 };
-                if !items
+                if items
                     .borrow()
                     .iter()
                     .any(|(existing, _)| existing == &address)
                 {
+                    call.return_value(None);
+                    return;
+                }
+                let items = items.clone();
+                glib::spawn_future_local(async move {
                     let owner = bus
-                        .call_sync(
+                        .call_future(
                             Some(BUS),
                             BUS_PATH,
                             BUS,
@@ -482,8 +492,8 @@ pub fn start(app: &gtk::Application) -> Result<Tray, glib::Error> {
                             None,
                             gio::DBusCallFlags::NONE,
                             1000,
-                            gio::Cancellable::NONE,
                         )
+                        .await
                         .ok()
                         .and_then(|value| value.get::<(String,)>());
                     let Some((owner,)) = owner else {
@@ -493,16 +503,19 @@ pub fn start(app: &gtk::Application) -> Result<Tray, glib::Error> {
                         );
                         return;
                     };
-                    items.borrow_mut().push((address.clone(), owner));
-                    let _ = bus.emit_signal(
-                        None,
-                        WATCHER_PATH,
-                        WATCHER,
-                        "StatusNotifierItemRegistered",
-                        Some(&(address,).to_variant()),
-                    );
-                }
-                call.return_value(None);
+                    let mut items = items.borrow_mut();
+                    if !items.iter().any(|(existing, _)| existing == &address) {
+                        items.push((address.clone(), owner));
+                        let _ = bus.emit_signal(
+                            None,
+                            WATCHER_PATH,
+                            WATCHER,
+                            "StatusNotifierItemRegistered",
+                            Some(&(address,).to_variant()),
+                        );
+                    }
+                    call.return_value(None);
+                });
             }
         })
         .build()?;
@@ -553,26 +566,6 @@ pub fn start(app: &gtk::Application) -> Result<Tray, glib::Error> {
             }
         },
     );
-    // Qt applications can export their item before a watcher is available.
-    if let Ok(names) = bus.call_sync(
-        Some(BUS),
-        BUS_PATH,
-        BUS,
-        "ListNames",
-        None,
-        None,
-        gio::DBusCallFlags::NONE,
-        1000,
-        gio::Cancellable::NONE,
-    ) {
-        if let Some((names,)) = names.get::<(Vec<String>,)>() {
-            named_items.borrow_mut().extend(
-                names
-                    .into_iter()
-                    .filter(|name| name.starts_with(ITEM_NAME_PREFIX)),
-            );
-        }
-    }
     let watcher = gio::bus_own_name_on_connection(
         &bus,
         WATCHER,
@@ -614,6 +607,28 @@ async fn refresh_views(
     views: Rc<RefCell<Vec<View>>>,
     named_items: Rc<RefCell<HashSet<String>>>,
 ) {
+    // Qt applications can export their item before a watcher is available.
+    if let Ok(names) = bus
+        .call_future(
+            Some(BUS),
+            BUS_PATH,
+            BUS,
+            "ListNames",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            1000,
+        )
+        .await
+    {
+        if let Some((names,)) = names.get::<(Vec<String>,)>() {
+            named_items.borrow_mut().extend(
+                names
+                    .into_iter()
+                    .filter(|name| name.starts_with(ITEM_NAME_PREFIX)),
+            );
+        }
+    }
     let local_owner = bus.unique_name();
     let mut previous_owner = None;
     let mut host_registered = false;

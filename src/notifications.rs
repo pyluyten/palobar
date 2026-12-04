@@ -122,6 +122,7 @@ pub struct Service {
     registration: RefCell<Option<(gio::RegistrationId, gio::RegistrationId)>>,
     timer: RefCell<Option<glib::SourceId>>,
     owns_name: Cell<bool>,
+    changing: Cell<bool>,
 }
 
 fn now() -> i64 {
@@ -144,19 +145,25 @@ impl Service {
         self.owns_name.get()
     }
 
-    pub(crate) fn set_enabled(self: &Rc<Self>, enabled: bool) -> Result<(), String> {
+    pub(crate) async fn set_enabled(self: &Rc<Self>, enabled: bool) -> Result<(), String> {
+        if self.changing.get() {
+            return Err("The notification service is already changing state.".into());
+        }
         if enabled == self.owns_name.get() {
             return Ok(());
         }
-        if enabled {
-            self.enable()
+        self.changing.set(true);
+        let result = if enabled {
+            self.enable().await
         } else {
             self.disable();
             Ok(())
-        }
+        };
+        self.changing.set(false);
+        result
     }
 
-    fn enable(self: &Rc<Self>) -> Result<(), String> {
+    async fn enable(self: &Rc<Self>) -> Result<(), String> {
         let connection = &self.connection;
         let node = gio::DBusNodeInfo::for_xml(INTERFACES).map_err(|error| error.to_string())?;
         let public = node
@@ -191,17 +198,18 @@ impl Service {
                 return Err(error.to_string());
             }
         };
-        let result = connection.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "RequestName",
-            Some(&(BUS_NAME, 4u32).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            1000,
-            gio::Cancellable::NONE,
-        );
+        let result = connection
+            .call_future(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "RequestName",
+                Some(&(BUS_NAME, 4u32).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                1000,
+            )
+            .await;
         if !result
             .as_ref()
             .ok()
@@ -240,7 +248,7 @@ impl Service {
             let _ = self.connection.unregister_object(private);
         }
         if self.owns_name.replace(false) {
-            let _ = self.connection.call_sync(
+            self.connection.call(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
                 "org.freedesktop.DBus",
@@ -250,6 +258,11 @@ impl Service {
                 gio::DBusCallFlags::NONE,
                 1000,
                 gio::Cancellable::NONE,
+                |result| {
+                    if let Err(error) = result {
+                        eprintln!("[notifications] {error}");
+                    }
+                },
             );
         }
         self.state.borrow_mut().toasts.clear();
@@ -825,17 +838,22 @@ pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Servic
         registration: RefCell::default(),
         timer: RefCell::default(),
         owns_name: Cell::default(),
+        changing: Cell::default(),
     });
     crate::style::install(
         display,
         "notifications.css",
         include_str!("css/notifications.css"),
     );
-    if let Err(error) = service.set_enabled(true) {
-        eprintln!("[notifications] {error}");
-    }
+    let startup = service.clone();
+    let enable = glib::spawn_future_local(async move {
+        if let Err(error) = startup.set_enabled(true).await {
+            eprintln!("[notifications] {error}");
+        }
+    });
     let shutdown = service.clone();
     app.connect_shutdown(move |_| {
+        enable.abort();
         shutdown.disable();
     });
     Ok(service)

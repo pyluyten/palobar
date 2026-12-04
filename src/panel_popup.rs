@@ -61,18 +61,20 @@ pub(crate) fn register_state(
                             );
                             return;
                         };
-                        let result = notifications
-                            .as_ref()
-                            .and_then(|service| service.upgrade())
-                            .ok_or_else(|| "Palobar notification service is unavailable".to_owned())
-                            .and_then(|service| service.set_enabled(enabled));
-                        match result {
-                            Ok(()) => call.return_value(Some(&(enabled,).to_variant())),
-                            Err(error) => call.return_dbus_error(
-                                "io.Astal.Palobar.Control.NotificationError",
-                                &error,
-                            ),
-                        }
+                        let service = notifications.as_ref().and_then(|service| service.upgrade());
+                        glib::spawn_future_local(async move {
+                            let result = match service {
+                                Some(service) => service.set_enabled(enabled).await,
+                                None => Err("Palobar notification service is unavailable".into()),
+                            };
+                            match result {
+                                Ok(()) => call.return_value(Some(&(enabled,).to_variant())),
+                                Err(error) => call.return_dbus_error(
+                                    "io.Astal.Palobar.Control.NotificationError",
+                                    &error,
+                                ),
+                            }
+                        });
                     }
                     _ => call.return_dbus_error(
                         "io.Astal.Palobar.Control.UnknownMethod",
