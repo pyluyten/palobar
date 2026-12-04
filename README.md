@@ -4,23 +4,29 @@ palobar is a cheap clone of GNOME visual style for niri or sway, and a control-c
 
 # Why
 
-GNOME UI is excellent. By far most usual complaint is lack of customization - which is possible to work on. Meantine I felt frustrated regarding wayland shells. So instead of reinvesting the wheel palobar reproduces GNOME basic UI & allow to customize *some* stuff
+GNOME UI is excellent. By far most usual complaint is lack of customization. Meantine I felt frustrated regarding wayland shells. So instead of reinventing the wheel palobar reproduces GNOME basic UI & allow to customize *some* stuff
 
 Key  principles : inform and let the user choose
 
-- no hard dep : runtime dep. Let the user pick these runtime deps or choose other ones (for clipboard, background, lockscreen...).
-- analyze running services, no install - like for which portals are running
+- no hard dep : runtime dep. Let the user pick these runtime deps or choose alternatives for clipboard, background, lockscreen...
+- analyze running services, no install - for example show which portals are running
 - parse compositor config, no change. The user is the one who writes config.
 
-Customization : you may enable disable the top bar or its individual applets (like Cllipboard history, monitoring, systray, ), you may dash to dock or disable dash, & while i want to mimic GNOME, you may put copy style sheets in your config folder (XDG CONFIG / palobar) and have fun with it.
+Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css.
 
 # What
 
-While in niri overview mode, it behaves like gnome. It is also possible to trigger the launcher from a command.
+While in niri overview mode, it behaves like gnome.
 
 ![launcher](screenshot/launcher.png)
 
+It is also possible to trigger the launcher from a command, including inside sway (wm without overview).
+
+![launcher](screenshot/overview.png)
+
 A run command bar allows to directly run programs, or run it inside your favourite term, and keep history for it. You may it its history.
+
+![launcher](screenshot/run-command.png)
 
 The control center allows to check arious services like keyring or ibus/fcitx, and allow to edit non compositor items like Global Shortcuts.
 
@@ -47,13 +53,23 @@ The control center allows to check arious services like keyring or ibus/fcitx, a
 
 ![prefs multitask](screenshot/prefs-40multitask.png)
 
+![prefs multitask](screenshot/prefs-41multitask.png)
+
 ![prefs appearance](screenshot/prefs-50appearance.png)
+
+![prefs appearance](screenshot/prefs-51applications.png)
+
+![prefs appearance](screenshot/prefs-52applications.png)
+
+![prefs appearance](screenshot/prefs-54notifications.png)
 
 ![prefs keyboard](screenshot/prefs-60keyboard.png)
 
 ![prefs printers](screenshot/prefs-70printers.png)
 
 ![prefs security](screenshot/prefs-80security.png)
+
+![prefs security](screenshot/prefs-82security.png)
 
 </details>
 
@@ -74,6 +90,8 @@ Principe : palobar should alows display a message if some feature is unavaible b
 - `systemctl` for power actions
 - CUPS (`lpstat`)
 
+Add grim slurp if you want to use palobar screenshot under sway (unlike niri, sway has no native screenshot).
+
 ## Niri Notes
 
 If you click on the workspaces button in the top bar, niri might move the cursor. You may prevent this if you uncomment this in you `config.kdl`
@@ -82,11 +100,11 @@ If you click on the workspaces button in the top bar, niri might move the cursor
 // warp-mouse-to-focus
 ```
 
-## on nixos
+## using nix
 
 under nixos (or just using nix), simply use `nix build`, `nix install` to make all components available.
 
-## on other linux (fhs)
+## other
 
 (PREFIX is optional)
 
@@ -115,13 +133,11 @@ dependencies for main distrib
 
 Main commands are :
 
-* `palobar run-session` (to be spawned at niri startup)
+* `palobar run-session` (to be spawned at wm startup)
 * `palobar prefs` imitates gnome-control-center
 * `palobar run-command` (alt+f2 type)
 * `palobar toggle-launcher`
 * `palobar toggle-dock`
-* `palobar display-workspaces` or right click workspaces to view and rename workspaces
-    This includes running `palobar` since you do not need it to run.
 
 Run `palobar` without arg to view all options. Some are for internal purpose.
 
