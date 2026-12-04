@@ -621,8 +621,9 @@ impl Controller {
         }
     }
 
-    pub(crate) fn watch_workspace_focus(self: &Rc<Self>, app: &gtk::Application) {
+    pub(crate) fn watch_workspace_activity(self: &Rc<Self>, app: &gtk::Application) {
         let focused = Cell::new(None::<WorkspaceId>);
+        let occupied = Cell::new(false);
         let pending = Rc::new(Cell::new(None::<glib::SourceId>));
         let controller = Rc::downgrade(self);
         let live = compositor::live();
@@ -630,10 +631,7 @@ impl Controller {
             let live = Rc::downgrade(&live);
             let pending = pending.clone();
             move |state, change| {
-                if !matches!(
-                    change,
-                    Change::Initial | Change::Workspaces | Change::Disconnected
-                ) {
+                if matches!(change, Change::Overview) {
                     return;
                 }
                 let current = state
@@ -642,7 +640,19 @@ impl Controller {
                     .find(|workspace| workspace.is_focused);
                 let next = current.map(|workspace| workspace.id);
                 let previous = focused.replace(next);
-                if previous == next {
+                let has_windows = next.is_some_and(|id| {
+                    state
+                        .windows
+                        .iter()
+                        .any(|window| window.workspace_id == Some(id))
+                });
+                let was_occupied = occupied.replace(has_windows);
+                let focus_changed = previous != next;
+                let last_window_closed = !focus_changed
+                    && was_occupied
+                    && !has_windows
+                    && matches!(change, Change::WindowClosed(_));
+                if !focus_changed && !last_window_closed {
                     return;
                 }
                 if let Some(source) = pending.take() {
@@ -670,7 +680,7 @@ impl Controller {
                         }
                         match live.focused_workspace(id) {
                             Some((output, true)) => controller.show_on_output(output.as_deref()),
-                            Some((_, false)) if !controller.permanent.get() => {
+                            Some((_, false)) if focus_changed && !controller.permanent.get() => {
                                 if let Some(window) = standalone(&app) {
                                     window.close();
                                 } else if controller.external.get() == Some(true) {
