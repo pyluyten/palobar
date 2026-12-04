@@ -3,14 +3,13 @@ use crate::{
     calendar, clipboard, launcher, notifications, overview, quick_settings, tray, workspace_dialog,
 };
 use chrono::Local;
-use gtk::gdk;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 use gtk::{
     Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, EventControllerKey,
     EventControllerScroll, GestureClick, Image, Label, Orientation,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::process::Command;
 use std::time::Duration;
 
 pub const APP_ID: &str = "io.Astal.Palobar.RustBar";
@@ -80,14 +79,18 @@ fn system_indicator_image(icon: &str) -> Image {
     image
 }
 
-fn network_icon() -> &'static str {
-    let Ok(output) = Command::new("nmcli")
-        .args(["-t", "-f", "TYPE,STATE", "device"])
-        .output()
+async fn indicator_command(args: &[&str]) -> Option<String> {
+    glib::future_with_timeout(Duration::from_secs(2), quick_settings::command(args))
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn network_icon() -> &'static str {
+    let Some(devices) = indicator_command(&["nmcli", "-t", "-f", "TYPE,STATE", "device"]).await
     else {
         return "network-offline-symbolic";
     };
-    let devices = String::from_utf8_lossy(&output.stdout);
     let rows: Vec<_> = devices.lines().collect();
     if rows
         .iter()
@@ -99,11 +102,8 @@ fn network_icon() -> &'static str {
         .iter()
         .any(|row| row.ends_with(":connected") && row.starts_with("wifi:"))
     {
-        let signal = Command::new("nmcli")
-            .args(["-t", "-f", "IN-USE,SIGNAL", "device", "wifi"])
-            .output()
-            .ok()
-            .map(|result| String::from_utf8_lossy(&result.stdout).to_string())
+        let signal = indicator_command(&["nmcli", "-t", "-f", "IN-USE,SIGNAL", "device", "wifi"])
+            .await
             .and_then(|text| {
                 text.lines().find_map(|line| {
                     let (active, strength) = line.split_once(':')?;
@@ -124,14 +124,34 @@ fn network_icon() -> &'static str {
     "network-offline-symbolic"
 }
 
-fn volume_icon() -> &'static str {
-    let Ok(output) = Command::new("wpctl")
-        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
-        .output()
+async fn volume_icon() -> &'static str {
+    let Some(output) = indicator_command(&["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]).await
     else {
         return "audio-volume-medium-symbolic";
     };
-    quick_settings::volume_icon(&String::from_utf8_lossy(&output.stdout))
+    quick_settings::volume_icon(&output)
+}
+
+type SystemIndicators = (glib::WeakRef<Image>, glib::WeakRef<Image>);
+
+fn refresh_system_indicators(indicators: Vec<SystemIndicators>) -> glib::JoinHandle<()> {
+    glib::spawn_future_local(async move {
+        loop {
+            let volume_icon = volume_icon().await;
+            for (_, volume) in &indicators {
+                if let Some(volume) = volume.upgrade() {
+                    volume.set_icon_name(Some(volume_icon));
+                }
+            }
+            let network_icon = network_icon().await;
+            for (network, _) in &indicators {
+                if let Some(network) = network.upgrade() {
+                    network.set_icon_name(Some(network_icon));
+                }
+            }
+            glib::timeout_future(Duration::from_secs(4)).await;
+        }
+    })
 }
 
 pub(crate) const HOT_CORNER_SIZE: i32 = 12;
@@ -219,7 +239,7 @@ fn build_bar(
     notifications: Option<&notifications::Service>,
     tray: Option<&tray::Tray>,
     settings: PanelSettings,
-) -> crate::monitoring::View {
+) -> (crate::monitoring::View, Option<SystemIndicators>) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("Palobar")
@@ -386,14 +406,15 @@ fn build_bar(
         right.append(&clipboard);
         clipboard
     });
+    let mut system_indicators = None;
     let system_menu = quick.then(|| {
         let system_menu = Button::new();
         system_menu.add_css_class("panel-button");
         system_menu.add_css_class("system-menu-button");
         system_menu.set_tooltip_text(Some("Quick Settings"));
         let indicators = GtkBox::new(Orientation::Horizontal, 8);
-        let network = system_indicator_image(&network_icon());
-        let volume = system_indicator_image(&volume_icon());
+        let network = system_indicator_image("network-offline-symbolic");
+        let volume = system_indicator_image("audio-volume-medium-symbolic");
         let session = system_indicator_image("system-shutdown-symbolic");
         indicators.append(&network);
         indicators.append(&volume);
@@ -406,17 +427,7 @@ fn build_bar(
                 quick_settings::toggle(&app, &target_monitor, Some(button));
             }
         });
-        let timer = gtk::glib::timeout_add_local(Duration::from_secs(4), move || {
-            network.set_icon_name(Some(network_icon()));
-            volume.set_icon_name(Some(volume_icon()));
-            gtk::glib::ControlFlow::Continue
-        });
-        let timer = std::cell::Cell::new(Some(timer));
-        window.connect_unrealize(move |_| {
-            if let Some(timer) = timer.take() {
-                timer.remove();
-            }
-        });
+        system_indicators = Some((network.downgrade(), volume.downgrade()));
         right.append(&system_menu);
         system_menu
     });
@@ -474,7 +485,7 @@ fn build_bar(
     });
     window.add_controller(keys);
     window.present();
-    view
+    (view, system_indicators)
 }
 
 pub fn run() -> gtk::glib::ExitCode {
@@ -555,6 +566,16 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         let directory = gtk::glib::user_config_dir().join("palobar");
         let file = gtk::gio::File::for_path(directory.join("config.json"));
         let previous = std::cell::Cell::new(None);
+        let indicator_task =
+            std::rc::Rc::new(std::cell::Cell::<Option<glib::JoinHandle<()>>>::new(None));
+        app.connect_shutdown({
+            let indicator_task = indicator_task.clone();
+            move |_| {
+                if let Some(task) = indicator_task.take() {
+                    task.abort();
+                }
+            }
+        });
         let refresh = {
             let tray = tray.clone();
             let app = app.downgrade();
@@ -571,6 +592,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                 if previous.replace(Some(settings)) == Some(settings) {
                     return;
                 }
+                if let Some(task) = indicator_task.take() {
+                    task.abort();
+                }
                 crate::panel_popup::close_others(&app, None);
                 for window in app.windows() {
                     if window.has_css_class("panel-window")
@@ -582,17 +606,20 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                 let tray = tray.get().and_then(Option::as_ref);
                 let monitors = display.monitors();
                 let mut views = Vec::new();
+                let mut indicators = Vec::new();
                 for index in 0..monitors.n_items() {
                     if let Some(monitor) = monitors.item(index).and_downcast::<gdk::Monitor>() {
                         if settings.visible {
-                            views.push(build_bar(
+                            let (view, system_indicators) = build_bar(
                                 &app,
                                 &monitor,
                                 index,
                                 notifications.as_deref(),
                                 tray,
                                 settings,
-                            ));
+                            );
+                            views.push(view);
+                            indicators.extend(system_indicators);
                         }
                         if settings.hot_corner {
                             install_hot_corner(&app, &monitor);
@@ -600,6 +627,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                     }
                 }
                 crate::monitoring::start(views);
+                if !indicators.is_empty() {
+                    indicator_task.set(Some(refresh_system_indicators(indicators)));
+                }
             }
         };
         refresh();
