@@ -1,4 +1,4 @@
-use super::{append_dependency_warning, label};
+use super::{append_dependency_warning, desktop_services, label};
 use crate::config::{read_config, update_config};
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -183,7 +183,6 @@ const POWER_KEYS: &[(&str, &str)] = &[
     ("lock", "Lock Screen"),
     ("ignore", "Do Nothing"),
 ];
-const POWER_KEY_DROP_IN: &str = "/etc/systemd/logind.conf.d/90-palobar-power-key.conf";
 
 fn choice_row(title: &str, dropdown: &gtk::DropDown) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -283,141 +282,84 @@ fn power_profiles(content: &gtk::Box) {
     });
 }
 
-fn configured_power_key(config: &str) -> &str {
-    let mut login = false;
-    let mut action = "poweroff";
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            login = line == "[Login]";
-        } else if login {
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim() == "HandlePowerKey" {
-                    let value = value.trim();
-                    action = if value.is_empty() { "poweroff" } else { value };
-                }
+async fn power_button_status() -> Result<String, glib::Error> {
+    const LOGIN: &str = "org.freedesktop.login1";
+    const PATH: &str = "/org/freedesktop/login1";
+    const MANAGER: &str = "org.freedesktop.login1.Manager";
+
+    let bus = gio::bus_get_future(gio::BusType::System).await?;
+    let reply = bus
+        .call_future(
+            Some(LOGIN),
+            PATH,
+            MANAGER,
+            "ListInhibitors",
+            None,
+            Some(glib::VariantTy::new("(a(ssssuu))").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await?;
+    let inhibitors: Vec<(String, String, String, String, u32, u32)> = reply.child_get(0);
+    let mut handlers: Vec<_> = inhibitors
+        .into_iter()
+        .filter(|(what, _, _, _, _, _)| what.split(':').any(|key| key == "handle-power-key"))
+        .map(|(_, who, _, _, _, pid)| {
+            if who.trim().is_empty() {
+                format!("PID {pid}")
+            } else {
+                who
             }
-        }
+        })
+        .collect();
+    handlers.sort_unstable();
+    handlers.dedup();
+    if !handlers.is_empty() {
+        return Ok(format!(
+            "Power button handling claimed by {}.",
+            handlers.join(", ")
+        ));
     }
-    action
+
+    let reply = bus
+        .call_future(
+            Some(LOGIN),
+            PATH,
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&(MANAGER, "HandlePowerKey").to_variant()),
+            Some(glib::VariantTy::new("(v)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await?;
+    let value = reply.child_get::<glib::Variant>(0);
+    let action = value.str().ok_or_else(|| {
+        glib::Error::new(
+            gio::IOErrorEnum::InvalidData,
+            "Invalid logind power button action",
+        )
+    })?;
+    let title = POWER_KEYS
+        .iter()
+        .find(|(key, _)| *key == action)
+        .map_or(action, |(_, title)| *title);
+    Ok(format!("System power button action (logind) · {title}"))
 }
 
 fn power_button(content: &gtk::Box) {
-    use crate::quick_settings::command;
-
     content.append(&label("General", "prefs-group-title"));
-    let names: Vec<_> = POWER_KEYS.iter().map(|(_, name)| *name).collect();
-    let dropdown = gtk::DropDown::from_strings(&names);
-    dropdown.set_selected(gtk::INVALID_LIST_POSITION);
-    let row = choice_row("Power Button Action", &dropdown);
-    let apply = gtk::Button::with_label("Apply");
-    apply.add_css_class("prefs-btn");
-    row.append(&apply);
-    row.set_sensitive(false);
-    content.append(&row);
-    let status = label("This system-wide setting applies after reboot. Desktop or compositor power-button bindings can take precedence.", "prefs-muted");
-    content.append(&status);
-
-    row.connect_map({
-        let (row, dropdown, status) = (row.downgrade(), dropdown.downgrade(), status.downgrade());
-        move |_| {
-            let (row, dropdown, status) = (row.clone(), dropdown.clone(), status.clone());
-            glib::spawn_future_local(async move {
-                let result =
-                    command(&["systemd-analyze", "cat-config", "systemd/logind.conf"]).await;
-                if let (Some(row), Some(dropdown), Some(status)) =
-                    (row.upgrade(), dropdown.upgrade(), status.upgrade())
-                {
-                    match result {
-                        Ok(config) => {
-                            let action = configured_power_key(&config);
-                            let selected = POWER_KEYS.iter().position(|(id, _)| *id == action);
-                            dropdown.set_selected(
-                                selected.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32),
-                            );
-                            row.set_sensitive(true);
-                            if selected.is_none() {
-                                status.set_text(&format!(
-                                    "Configured action: {action}. Select an action to replace it."
-                                ));
-                            }
-                        }
-                        Err(error) => status.set_text(&format!(
-                            "Could not read the power button configuration. {error}"
-                        )),
-                    }
-                }
-            });
-        }
-    });
-
-    apply.connect_clicked({
-        let (row, dropdown) = (row.downgrade(), dropdown.downgrade());
-        move |_| {
-            let (Some(row), Some(dropdown)) = (row.upgrade(), dropdown.upgrade()) else {
-                return;
-            };
-            let Some((action, _)) = POWER_KEYS.get(dropdown.selected() as usize).copied() else {
-                return;
-            };
-            row.set_sensitive(false);
-            let (row, status) = (row.downgrade(), status.downgrade());
-            glib::spawn_future_local(async move {
-                let result: Result<(), String> = async {
-                    save_power_key(action).await?;
-                    let config =
-                        command(&["systemd-analyze", "cat-config", "systemd/logind.conf"]).await?;
-                    if configured_power_key(&config) == action {
-                        Ok(())
-                    } else {
-                        Err("Another logind setting takes precedence over the saved action.".into())
-                    }
-                }
-                .await;
-                if let (Some(row), Some(status)) = (row.upgrade(), status.upgrade()) {
-                    row.set_sensitive(true);
-                    match result {
-                        Ok(()) => {
-                            status.set_text("Saved. The power button action applies after reboot.")
-                        }
-                        Err(error) => status
-                            .set_text(&format!("Could not save the power button action. {error}")),
-                    }
-                }
-            });
-        }
-    });
-}
-
-async fn save_power_key(action: &str) -> Result<(), String> {
-    use std::io::Write;
-
-    let install = glib::find_program_in_path("install")
-        .and_then(|path| path.canonicalize().ok())
-        .filter(|path| path.starts_with("/nix/store") || path == Path::new("/usr/bin/install"))
-        .ok_or("Could not locate the system install command.")?;
-    let (fd, path) =
-        glib::file_open_tmp(Some("palobar-power-key-XXXXXX")).map_err(|error| error.to_string())?;
-    let mut file = std::fs::File::from(fd);
-    let result = async {
-        writeln!(file, "[Login]\nHandlePowerKey={action}").map_err(|error| error.to_string())?;
-        let path = path.to_str().ok_or("Invalid temporary file path.")?;
-        let install = install.to_str().ok_or("Invalid install command path.")?;
-        crate::quick_settings::command(&[
-            "pkexec",
-            install,
-            "-D",
-            "-m",
-            "0644",
-            "--",
-            path,
-            POWER_KEY_DROP_IN,
-        ])
-        .await?;
-        Ok(())
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    for class in ["prefs-group", "prefs-row", "last"] {
+        row.add_css_class(class);
     }
-    .await;
-    let _ = std::fs::remove_file(path);
-    result
+    row.append(&label("Power Button", "prefs-row-title"));
+    row.append(&desktop_services::status(content, || async {
+        power_button_status()
+            .await
+            .unwrap_or_else(|error| format!("Could not check power button handling. {error}"))
+    }));
+    content.append(&row);
 }
 
 pub(super) fn build() -> gtk::ScrolledWindow {
