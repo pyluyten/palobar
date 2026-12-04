@@ -1,8 +1,7 @@
 use gtk::glib;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
-use wayland_client::protocol::wl_registry;
+use wayland_client::protocol::{wl_callback, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1 as group, ext_workspace_handle_v1 as workspace,
@@ -12,6 +11,7 @@ use wayland_protocols::ext::workspace::v1::client::{
 #[derive(Default)]
 struct State {
     workspaces: Vec<Workspace>,
+    manager: Option<manager::ExtWorkspaceManagerV1>,
     changed: bool,
     finished: bool,
 }
@@ -25,15 +25,38 @@ pub(crate) struct Workspace {
     pub can_activate: bool,
 }
 
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
-        _: &mut Self,
-        _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
-        _: &GlobalListContents,
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name, interface, ..
+        } = event
+        {
+            if state.manager.is_none()
+                && interface == manager::ExtWorkspaceManagerV1::interface().name
+            {
+                state.manager = Some(registry.bind(name, 1, queue, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        state.finished |= state.manager.is_none();
     }
 }
 
@@ -149,19 +172,18 @@ pub(crate) fn observe(
     let Ok(connection) = Connection::connect_to_env() else {
         return false;
     };
-    let Ok((globals, mut queue)) = registry_queue_init::<State>(&connection) else {
-        return false;
-    };
-    let Ok(manager) =
-        globals.bind::<manager::ExtWorkspaceManagerV1, _, _>(&queue.handle(), 1..=1, ())
-    else {
-        return false;
-    };
-    let mut state = State::default();
-    if queue.roundtrip(&mut state).is_err() || state.finished {
+    let mut queue = connection.new_event_queue::<State>();
+    let handle = queue.handle();
+    connection.display().get_registry(&handle, ());
+    connection.display().sync(&handle, ());
+    if connection.flush().is_err() {
         return false;
     }
+    let mut state = State::default();
     let publish = move |state: &mut State| {
+        let Some(manager) = &state.manager else {
+            return;
+        };
         if !std::mem::take(&mut state.changed) {
             return;
         }
@@ -187,10 +209,26 @@ pub(crate) fn observe(
                 .collect(),
         );
     };
-    publish(&mut state);
     let fd = queue.as_fd().as_raw_fd();
     let source = std::rc::Rc::new(std::cell::RefCell::new(None::<glib::SourceId>));
     let tracking = source.clone();
+    let disconnected = std::rc::Rc::new(disconnected);
+    let timeout = std::rc::Rc::new(std::cell::Cell::new(None::<glib::SourceId>));
+    timeout.set(Some(glib::timeout_add_local_once(
+        std::time::Duration::from_secs(2),
+        {
+            let (source, timeout, disconnected) =
+                (source.clone(), timeout.clone(), disconnected.clone());
+            move || {
+                timeout.take();
+                if let Some(source) = source.take() {
+                    source.remove();
+                    disconnected();
+                }
+            }
+        },
+    )));
+    let startup_timeout = timeout.clone();
     source.replace(Some(glib::unix_fd_add_local(
         fd,
         glib::IOCondition::IN | glib::IOCondition::HUP | glib::IOCondition::ERR,
@@ -214,8 +252,16 @@ pub(crate) fn observe(
                 || state.finished
             {
                 tracking.take();
+                if let Some(timer) = startup_timeout.take() {
+                    timer.remove();
+                }
                 disconnected();
                 return glib::ControlFlow::Break;
+            }
+            if state.changed {
+                if let Some(timer) = startup_timeout.take() {
+                    timer.remove();
+                }
             }
             publish(&mut state);
             let _ = queue.flush();
@@ -223,6 +269,9 @@ pub(crate) fn observe(
         },
     )));
     window.connect_unrealize(move |_| {
+        if let Some(timer) = timeout.take() {
+            timer.remove();
+        }
         if let Some(source) = source.take() {
             source.remove();
         }
