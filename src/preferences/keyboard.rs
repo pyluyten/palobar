@@ -150,8 +150,11 @@ fn show_registry(parent: &gtk::ApplicationWindow, rows: Vec<String>) {
     search.grab_focus();
 }
 
-fn group(page: &gtk::Box, title: &str) -> gtk::Box {
+fn group(page: &gtk::Box, title: &str, description: Option<&str>) -> gtk::Box {
     page.append(&label(title, "prefs-group-title"));
+    if let Some(description) = description {
+        page.append(&label(description, "prefs-muted"));
+    }
     let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
     group.add_css_class("prefs-group");
     page.append(&group);
@@ -681,7 +684,7 @@ fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
         }
         let name = gio::DesktopAppInfo::new(&format!("{app_id}.desktop"))
             .map_or_else(|| app_id.to_string(), |app| app.display_name().into());
-        let application = group(list, &name);
+        let application = group(list, &name, None);
         let count = shortcuts.len();
         for (index, (id, properties)) in shortcuts.into_iter().enumerate() {
             let description = properties
@@ -770,7 +773,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
     stack.add_named(&home, Some("home"));
     let window = window.downgrade();
     let layout = super::settings_subpage(&stack, &home, "layout", "Layout", "Back to Keyboard");
-    let layouts = group(&layout, "Keyboard Layouts");
+    let layouts = group(&layout, "Compositor Layouts", None);
     row(&layouts, true).append(&label("Loading keyboard layouts…", "prefs-muted"));
     layout.connect_map({
         let window = window.clone();
@@ -778,7 +781,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
     });
     let browse = gtk::Button::with_label("Browse XKB Layouts");
     browse.add_css_class("prefs-btn");
-    browse.set_halign(gtk::Align::Start);
+    browse.set_valign(gtk::Align::Center);
     browse.connect_clicked({
         let window = window.clone();
         move |button| {
@@ -803,8 +806,19 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
             });
         }
     });
-    layout.append(&browse);
-    let sources = group(&layout, "Input Sources");
+    let xkb = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    xkb.set_halign(gtk::Align::Center);
+    xkb.append(&browse);
+    xkb.append(&label(
+        "XKB layouts may be added to your compositor’s configuration file.",
+        "prefs-muted",
+    ));
+    layout.append(&xkb);
+    let sources = group(
+        &layout,
+        "Input Sources",
+        Some("IBus and Fcitx add input methods for languages that use features like character composition and candidate suggestions."),
+    );
     input_source(&layout, &sources, &window, "IBus", IBUS, false);
     input_source(&layout, &sources, &window, "Fcitx", FCITX, true);
 

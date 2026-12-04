@@ -455,7 +455,9 @@ async fn systemd_user_environment() -> Result<Vec<String>, glib::Error> {
 }
 
 fn is_portal_name(name: &str) -> bool {
-    name.starts_with("org.freedesktop.portal.") || name.starts_with("org.freedesktop.impl.portal.")
+    name != "org.freedesktop.portal.IBus"
+        && (name.starts_with("org.freedesktop.portal.")
+            || name.starts_with("org.freedesktop.impl.portal."))
 }
 
 fn portal_status(running: &[String], activatable: &[String]) -> String {
@@ -511,7 +513,6 @@ fn portal_title(name: &str) -> &'static str {
         "org.freedesktop.impl.portal.desktop.gtk" => "GTK Portal Backend",
         "org.freedesktop.impl.portal.desktop.kwallet" => "KDE Wallet Portal Backend",
         "org.freedesktop.impl.portal.PermissionStore" => "Portal Permission Store",
-        "org.freedesktop.portal.IBus" => "IBus Portal",
         "org.freedesktop.portal.Tracker" => "Tracker Portal",
         _ => "Desktop Portal Service",
     }
@@ -537,7 +538,6 @@ fn portal_description(name: &str) -> &'static str {
         "org.freedesktop.impl.portal.PermissionStore" => {
             "Stores per-application portal permissions."
         }
-        "org.freedesktop.portal.IBus" => "Provides input method integration through IBus.",
         "org.freedesktop.portal.Tracker" => {
             "Provides Tracker search integration to sandboxed applications."
         }
@@ -805,6 +805,7 @@ mod tests {
             "org.freedesktop.impl.portal.desktop.gnome".to_owned(),
             "org.freedesktop.impl.portal.desktop.gtk".to_owned(),
             "org.example.Unrelated".to_owned(),
+            "org.freedesktop.portal.IBus".to_owned(),
         ];
         let output = portal_status(&running, &activatable);
         assert!(output.contains("<b>Running</b>\n\n"));
@@ -812,6 +813,7 @@ mod tests {
         assert!(output.contains("GTK Portal Backend · Available; not running"));
         assert!(output.contains("D-Bus can activate them on demand.</i>"));
         assert!(!output.contains("org.example.Unrelated"));
+        assert!(!output.contains("org.freedesktop.portal.IBus"));
         assert_eq!(output.matches("org.freedesktop.portal.Desktop").count(), 1);
     }
 
