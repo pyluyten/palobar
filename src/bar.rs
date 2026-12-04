@@ -549,6 +549,7 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         crate::panel_popup::register_state(app, notifications.as_ref());
         if session {
             crate::session_services::start(app);
+            crate::polkit_agent::start(app);
         }
         dock.watch_workspace_focus(app);
         let directory = gtk::glib::user_config_dir().join("palobar");

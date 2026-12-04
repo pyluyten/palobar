@@ -14,6 +14,7 @@ mod monitoring;
 mod notifications;
 mod overview;
 mod panel_popup;
+mod polkit_agent;
 mod preferences;
 mod quick_settings;
 mod run_command;

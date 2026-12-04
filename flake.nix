@@ -49,7 +49,7 @@
           --set GDK_PIXBUF_MODULE_FILE "${pixbufLoaders}"
           --set PALOBAR_GTKSOURCE_LANGUAGE_DIR "$out/share/palobar/language-specs"
           --suffix PATH : "${pkgs.lib.makeBinPath runtimeTools}"
-          --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam]}"
+          --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam pkgs.polkit]}"
         )
       '';
 
@@ -76,7 +76,7 @@
         pkgs.gsettings-desktop-schemas
       ];
       shellHook = ''
-        export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.pam]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.pam pkgs.polkit]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         export PATH="$PATH:${pkgs.lib.makeBinPath runtimeTools}"
       '';
     };
