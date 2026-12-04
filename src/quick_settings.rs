@@ -566,8 +566,8 @@ impl Brightness {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         row.add_css_class("qs-volume");
         row.set_visible(false);
-        let icon = gtk::Image::from_icon_name("display-brightness-symbolic");
-        icon.add_css_class("qs-brightness-icon");
+        let icon = icon_button("display-brightness-symbolic", "Brightness", "qs-icon-btn");
+        icon.set_sensitive(false);
         let icon_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         icon_slot.set_size_request(28, -1);
         icon_slot.set_halign(gtk::Align::Center);
