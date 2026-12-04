@@ -227,11 +227,6 @@ impl Authentication {
             }
             Err(error) => (false, false, false, error.to_string()),
         };
-        let others = gio::spawn_blocking(desktop_services::running_polkit_agents)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
         let error = if error.is_empty() {
             request_error.unwrap_or_default()
         } else {
@@ -247,40 +242,20 @@ impl Authentication {
             } else {
                 format!("Palobar is the active Polkit agent. {error}")
             }
-        } else if !error.is_empty() && !conflict {
+        } else if conflict {
+            "Another Polkit agent is already registered for this session.".into()
+        } else if !error.is_empty() {
             format!("Palobar’s Polkit agent is inactive. {error}")
         } else if available {
             "Palobar’s Polkit agent is inactive.".into()
         } else {
             "Start Palobar with run-session to use its Polkit agent.".into()
         };
-        let others_message = if !others.is_empty() {
-            if conflict {
-                format!("Another agent is registered. Detected agent processes: {others}.")
-            } else {
-                format!("Detected Polkit agent processes: {others}.")
-            }
-        } else if conflict {
-            "Another Polkit agent is registered for this session. Its name is unavailable.".into()
-        } else {
-            String::new()
-        };
-
-        self.status.set_text(
-            &[message, others_message]
-                .into_iter()
-                .filter(|line| !line.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        self.status.set_text(&message);
         self.syncing.set(true);
         self.toggle.set_active(active);
-        self.toggle.set_sensitive(
-            self.requested.get().is_none()
-                && available
-                && !busy
-                && (active || (!conflict && others.is_empty())),
-        );
+        self.toggle
+            .set_sensitive(self.requested.get().is_none() && available && !busy);
         self.syncing.set(false);
     }
 

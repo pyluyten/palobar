@@ -2,9 +2,7 @@ use super::label;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::future::Future;
-use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 
 pub(super) fn status<F, Check>(owner: &gtk::Box, check: Check) -> gtk::Label
@@ -772,62 +770,6 @@ async fn set_palobar_notifications(enabled: bool) -> Result<(), String> {
         Some((actual,)) if actual == enabled => Ok(()),
         _ => Err("Palobar did not confirm the requested state.".into()),
     }
-}
-
-pub(super) fn running_polkit_agents() -> std::io::Result<String> {
-    // Polkit does not expose the identity of the registered agent over D-Bus.
-    let agents = [
-        (&["hyprpolkitagent"][..], "Hyprland PolicyKit Agent"),
-        (
-            &["polkit-kde-authentication-agent-1"][..],
-            "KDE PolicyKit Agent",
-        ),
-        (&["plasma-polkit-agent"][..], "KDE Plasma PolicyKit Agent"),
-        (
-            &["polkit-gnome-authentication-agent-1"][..],
-            "GNOME PolicyKit Agent",
-        ),
-        (&["lxqt-policykit-agent"][..], "LXQt PolicyKit Agent"),
-        (&["xfce-polkit"][..], "Xfce PolicyKit Agent"),
-        (&["soteria"][..], "Soteria PolicyKit Agent"),
-        (
-            &["polkit-mate-authentication-agent-1", "mate-polkit"][..],
-            "MATE PolicyKit Agent",
-        ),
-        (&["lxpolkit"][..], "LXDE PolicyKit Agent"),
-        (&["sway-polkit"][..], "Sway PolicyKit Agent"),
-        (&["polkit-dumb-agent"][..], "PolicyKit Dumb Agent"),
-    ];
-    let user = unsafe { libc::geteuid() };
-    let mut running_names = BTreeSet::new();
-    for entry in std::fs::read_dir("/proc")?.flatten() {
-        if !entry
-            .file_name()
-            .as_encoded_bytes()
-            .iter()
-            .all(u8::is_ascii_digit)
-            || !entry
-                .metadata()
-                .is_ok_and(|metadata| metadata.uid() == user)
-        {
-            continue;
-        }
-        let Ok(executable) = entry.path().join("exe").read_link() else {
-            continue;
-        };
-        let Some(name) = executable.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let name = name
-            .strip_prefix('.')
-            .and_then(|name| name.strip_suffix("-wrapped"))
-            .unwrap_or(name);
-        if let Some((_, title)) = agents.iter().find(|(aliases, _)| aliases.contains(&name)) {
-            running_names.insert(*title);
-        }
-    }
-
-    Ok(running_names.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 #[cfg(test)]
