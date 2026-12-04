@@ -10,6 +10,18 @@ where
     F: Future<Output = String> + 'static,
     Check: Fn() -> F + 'static,
 {
+    status_with(owner, check, gtk::Label::set_text)
+}
+
+fn status_with<F, Check>(
+    owner: &gtk::Box,
+    check: Check,
+    render: fn(&gtk::Label, &str),
+) -> gtk::Label
+where
+    F: Future<Output = String> + 'static,
+    Check: Fn() -> F + 'static,
+{
     let status = label("Checking…", "prefs-muted");
     status.set_selectable(true);
     let weak = status.downgrade();
@@ -26,7 +38,7 @@ where
             let result = result.await;
             running.set(false);
             if let Some(status) = weak.upgrade() {
-                status.set_text(&result);
+                render(&status, &result);
             }
         });
     });
@@ -225,16 +237,19 @@ fn default_applications(page: &gtk::Box) {
 }
 
 fn portals_page(page: &gtk::Box) {
-    page.append(&label("Desktop Portals", "prefs-group-title"));
-    let portal_status = status(page, || async {
-        let (Ok(running), Ok(activatable)) = (
-            session_bus_names("ListNames").await,
-            session_bus_names("ListActivatableNames").await,
-        ) else {
-            return "Could not check desktop portals on the session bus.".into();
-        };
-        portal_status(&running, &activatable)
-    });
+    let portal_status = status_with(
+        page,
+        || async {
+            let (Ok(running), Ok(activatable)) = (
+                session_bus_names("ListNames").await,
+                session_bus_names("ListActivatableNames").await,
+            ) else {
+                return "Could not check desktop portals on the session bus.".into();
+            };
+            portal_status(&running, &activatable)
+        },
+        gtk::Label::set_markup,
+    );
     portal_status.remove_css_class("prefs-muted");
     portal_status.add_css_class("portal-status");
     portal_status.set_selectable(true);
@@ -302,6 +317,9 @@ pub(super) fn applications() -> gtk::Stack {
     );
 
     let portals = applications_subpage(&stack, "Desktop Portals");
+    if let Some(title) = portals.last_child().and_downcast::<gtk::Label>() {
+        title.set_markup("<u>Desktop Portals</u>");
+    }
     portals_page(&portals);
     stack.add_named(
         &gtk::ScrolledWindow::builder()
@@ -455,7 +473,7 @@ fn portal_status(running: &[String], activatable: &[String]) -> String {
     let mut sections = Vec::new();
     if !running.is_empty() {
         sections.push(format!(
-            "Running\n{}",
+            "<b>Running</b>\n\n{}",
             running
                 .iter()
                 .map(|name| portal_entry(name, "Running"))
@@ -465,7 +483,7 @@ fn portal_status(running: &[String], activatable: &[String]) -> String {
     }
     if !available.is_empty() {
         sections.push(format!(
-            "Available to start\nThese services are installed and D-Bus can activate them on demand.\n\n{}",
+            "<b>Available to start</b>\n<i>These services are installed and D-Bus can activate them on demand.</i>\n\n{}",
             available
                 .iter()
                 .map(|name| portal_entry(name, "Available; not running"))
@@ -480,7 +498,7 @@ fn portal_entry(name: &str, state: &str) -> String {
     format!(
         "{} · {state}\n{}\n{}",
         portal_title(name),
-        name,
+        glib::markup_escape_text(name),
         portal_description(name)
     )
 }
@@ -523,7 +541,7 @@ fn portal_description(name: &str) -> &'static str {
         "org.freedesktop.portal.Tracker" => {
             "Provides Tracker search integration to sandboxed applications."
         }
-        _ => "A desktop portal service currently owns this session bus name.",
+        _ => "Provides desktop portal functionality over D-Bus.",
     }
 }
 
@@ -789,10 +807,10 @@ mod tests {
             "org.example.Unrelated".to_owned(),
         ];
         let output = portal_status(&running, &activatable);
-        assert!(output.contains("Running\n"));
-        assert!(output.contains("Available to start"));
+        assert!(output.contains("<b>Running</b>\n\n"));
+        assert!(output.contains("<b>Available to start</b>"));
         assert!(output.contains("GTK Portal Backend · Available; not running"));
-        assert!(output.contains("D-Bus can activate them on demand"));
+        assert!(output.contains("D-Bus can activate them on demand.</i>"));
         assert!(!output.contains("org.example.Unrelated"));
         assert_eq!(output.matches("org.freedesktop.portal.Desktop").count(), 1);
     }

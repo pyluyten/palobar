@@ -908,11 +908,21 @@ fn build(app: &gtk::Application) {
         Some("appearance"),
         "Appearance",
     );
-    stack.add_titled(
-        &desktop_services::applications(),
-        Some("applications"),
-        "Applications",
-    );
+    let applications = desktop_services::applications();
+    stack.add_titled(&applications, Some("applications"), "Applications");
+    applications.connect_visible_child_name_notify({
+        let stack = stack.downgrade();
+        let header = header.downgrade();
+        move |applications| {
+            if let (Some(stack), Some(header)) = (stack.upgrade(), header.upgrade()) {
+                if stack.visible_child_name().as_deref() == Some("applications") {
+                    header.set_visible(
+                        applications.visible_child_name().as_deref() != Some("portals"),
+                    );
+                }
+            }
+        }
+    });
     stack.add_titled(
         &desktop_services::notifications(),
         Some("notifications"),
@@ -958,6 +968,7 @@ fn build(app: &gtk::Application) {
     }
     navigation.connect_row_selected({
         let stack = stack.downgrade();
+        let applications = applications.downgrade();
         move |_, row| {
             let (Some(stack), Some(row)) = (stack.upgrade(), row) else {
                 return;
@@ -965,6 +976,14 @@ fn build(app: &gtk::Application) {
             if let Some(&(name, title, _)) = pages.get(row.index() as usize) {
                 stack.set_visible_child_name(name);
                 header.set_text(title);
+                header.set_visible(
+                    name != "applications"
+                        || applications
+                            .upgrade()
+                            .and_then(|page| page.visible_child_name())
+                            .as_deref()
+                            != Some("portals"),
+                );
             }
         }
     });
