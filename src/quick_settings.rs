@@ -719,6 +719,7 @@ fn wifi_icon(signal: u8) -> &'static str {
 }
 
 struct Wifi {
+    tile: gtk::Box,
     button: gtk::Button,
     chevron: gtk::Button,
     icon: gtk::Image,
@@ -732,8 +733,7 @@ struct Wifi {
 }
 
 impl Wifi {
-    fn new(card: &gtk::Box, app: &gtk::Application) -> Rc<Self> {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    fn new(tiles: &gtk::Box, card: &gtk::Box, app: &gtk::Application) -> Rc<Self> {
         let icon = gtk::Image::from_icon_name("network-wireless-offline-symbolic");
         let title = gtk::Label::builder().label("Wi-Fi").xalign(0.0).build();
         title.add_css_class("qs-toggle-title");
@@ -756,21 +756,16 @@ impl Wifi {
             .sensitive(false)
             .build();
         button.add_css_class("qs-toggle-pill");
-        let chevron = icon_button(
-            "pan-down-symbolic",
-            "Select Wi-Fi Network",
-            "qs-chevron-btn",
-        );
+        let chevron = icon_button("go-next-symbolic", "Select Wi-Fi Network", "qs-chevron-btn");
         chevron.set_sensitive(false);
-        row.append(&button);
-        row.append(&chevron);
-        card.append(&row);
+        let tile = append_split_tile(tiles, &button, &chevron);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
         list.add_css_class("qs-submenu");
         list.set_visible(false);
         card.append(&list);
 
         let wifi = Rc::new(Self {
+            tile,
             button,
             chevron,
             icon,
@@ -801,7 +796,7 @@ impl Wifi {
             if let Some(wifi) = weak.upgrade() {
                 let show = !wifi.list.is_visible();
                 wifi.list.set_visible(show);
-                active(button, show);
+                set_submenu_expanded(button, show);
                 if show && wifi.enabled.get() {
                     wifi.act(
                         ["nmcli", "--wait", "5", "device", "wifi", "rescan"]
@@ -874,7 +869,7 @@ impl Wifi {
         self.enabled.set(enabled);
         self.button.set_sensitive(radio.is_some());
         self.chevron.set_sensitive(radio.is_some());
-        active(&self.button, enabled);
+        active(&self.tile, enabled);
         let connected = points.iter().find(|ap| ap.connected);
         self.subtitle.set_text(match connected {
             Some(ap) => &ap.ssid,
@@ -1127,26 +1122,41 @@ impl Dnd {
     }
 }
 
-fn power_mode(card: &gtk::Box) {
+fn append_split_tile(tiles: &gtk::Box, button: &gtk::Button, chevron: &gtk::Button) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.add_css_class("qs-split-tile");
+    row.append(button);
+    row.append(chevron);
+    tiles.append(&row);
+    row
+}
+
+fn set_submenu_expanded(chevron: &gtk::Button, expanded: bool) {
+    chevron.set_icon_name(if expanded {
+        "pan-down-symbolic"
+    } else {
+        "go-next-symbolic"
+    });
+}
+
+fn power_mode(tiles: &gtk::Box, card: &gtk::Box) {
     let tile = gtk::Button::builder().hexpand(true).build();
     tile.add_css_class("qs-toggle-pill");
-    let chevron = icon_button(
-        "pan-down-symbolic",
-        "Select Power Profile",
-        "qs-chevron-btn",
-    );
+    let chevron = icon_button("go-next-symbolic", "Select Power Profile", "qs-chevron-btn");
     let contents = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     contents.append(&gtk::Image::from_icon_name(
         "power-profile-balanced-symbolic",
     ));
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 0);
     labels.set_hexpand(true);
-    let title = gtk::Label::builder()
-        .label("Power Mode")
-        .xalign(0.0)
-        .build();
+    let title = gtk::Label::builder().label("Power").xalign(0.0).build();
     title.add_css_class("qs-toggle-title");
-    let subtitle = gtk::Label::builder().label("Checking…").xalign(0.0).build();
+    let subtitle = gtk::Label::builder()
+        .label("Checking…")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(24)
+        .build();
     subtitle.add_css_class("qs-toggle-subtitle");
     labels.append(&title);
     labels.append(&subtitle);
@@ -1244,15 +1254,19 @@ fn power_mode(card: &gtk::Box) {
         let refresh = refresh.clone();
         move |_| refresh(None)
     });
+    let row = append_split_tile(tiles, &tile, &chevron);
     let toggle = {
-        let (menu, chevron) = (menu.downgrade(), chevron.downgrade());
+        let (menu, chevron, row) = (menu.downgrade(), chevron.downgrade(), row.downgrade());
         move |_: &gtk::Button| {
-            let (Some(menu), Some(chevron)) = (menu.upgrade(), chevron.upgrade()) else {
+            let (Some(menu), Some(chevron), Some(row)) =
+                (menu.upgrade(), chevron.upgrade(), row.upgrade())
+            else {
                 return;
             };
             let show = !menu.is_visible();
             menu.set_visible(show);
-            active(&chevron, show);
+            set_submenu_expanded(&chevron, show);
+            active(&row, show);
             if show {
                 refresh(None);
             }
@@ -1260,10 +1274,6 @@ fn power_mode(card: &gtk::Box) {
     };
     tile.connect_clicked(toggle.clone());
     chevron.connect_clicked(toggle);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.append(&tile);
-    row.append(&chevron);
-    card.append(&row);
     card.append(&menu);
 }
 
@@ -1319,7 +1329,6 @@ fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airpla
         busy: Cell::new(false),
         revision: Cell::new(0),
     });
-    power_mode(card);
     let extra_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     extra_row.set_homogeneous(true);
     let airplane = Airplane::new(&extra_row, app);
@@ -1395,7 +1404,11 @@ pub fn toggle(app: &gtk::Application, monitor: &gdk::Monitor, indicator: Option<
     battery.refresh();
     let audio = Audio::new(&card, app);
     let brightness = Brightness::new(&card, app);
-    let wifi = Wifi::new(&card, app);
+    let tiles = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    tiles.set_homogeneous(true);
+    card.append(&tiles);
+    let wifi = Wifi::new(&tiles, &card, app);
+    power_mode(&tiles, &card);
     let (dnd, airplane, caffeine) = quick_toggles(&card, app);
     let battery_refresh = glib::spawn_future_local(async move {
         loop {
