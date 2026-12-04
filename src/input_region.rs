@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 pub(crate) fn track(window: &gtk::ApplicationWindow, widgets: &[&gtk::Widget]) {
     let widgets: Vec<_> = widgets.iter().map(|widget| widget.downgrade()).collect();
+    let debug = std::env::var_os("PALOBAR_DEBUG_INPUT").is_some();
     window.connect_realize(move |window| {
         let (Some(surface), Some(clock)) = (window.surface(), window.frame_clock()) else {
             return;
@@ -12,6 +13,9 @@ pub(crate) fn track(window: &gtk::ApplicationWindow, widgets: &[&gtk::Widget]) {
         let window_weak = window.downgrade();
         let widgets = widgets.clone();
         let previous = RefCell::new(Vec::new());
+        if debug {
+            eprintln!("[palobar input] {:?}: initial empty region", window.title());
+        }
         let handler = clock.connect_local("layout", true, move |_| {
             if let Some(window) = window_weak.upgrade() {
                 let bounds: Vec<_> = widgets
@@ -32,6 +36,14 @@ pub(crate) fn track(window: &gtk::ApplicationWindow, widgets: &[&gtk::Widget]) {
                     })
                     .collect();
                 if *previous.borrow() != bounds {
+                    if debug {
+                        eprintln!(
+                            "[palobar input] {:?}: surface {}x{}, region {bounds:?}",
+                            window.title(),
+                            surface.width(),
+                            surface.height(),
+                        );
+                    }
                     surface.set_input_region(&cairo::Region::create_rectangles(&bounds));
                     previous.replace(bounds);
                 }

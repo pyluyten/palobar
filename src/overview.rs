@@ -70,6 +70,9 @@ fn capture(
         })),
     );
     dock.set_halign(gtk::Align::Center);
+    // The spacer above the dock owns the extra height, outside the input region.
+    dock.set_vexpand(false);
+    dock.set_valign(gtk::Align::End);
     let contents = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .halign(gtk::Align::Center)
@@ -90,6 +93,21 @@ fn capture(
     };
     input.extend(probes.iter().map(|probe| probe.upcast_ref::<gtk::Widget>()));
     crate::input_region::track(&window, &input);
+
+    if std::env::var_os("PALOBAR_DEBUG_INPUT").is_some() {
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        events.connect_event(|_, event| {
+            if event.event_type() == gdk::EventType::Scroll {
+                eprintln!(
+                    "[palobar input] Overview received scroll at {:?}",
+                    event.position()
+                );
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(events);
+    }
 
     let weak_app = app.downgrade();
     let target = monitor.clone();
