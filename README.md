@@ -18,11 +18,11 @@ Customization : you may enable disable the top bar or its individual applets, ke
 
 While in niri overview mode, it behaves like gnome.
 
-![launcher](screenshot/launcher.png)
+![launcher](screenshot/overview.png)
 
 It is also possible to trigger the launcher from a command, including inside sway (wm without overview).
 
-![launcher](screenshot/overview.png)
+![launcher](screenshot/launcher.png)
 
 A run command bar allows to directly run programs, or run it inside your favourite term, and keep history for it. You may it its history.
 
@@ -57,19 +57,19 @@ The control center allows to check arious services like keyring or ibus/fcitx, a
 
 ![prefs appearance](screenshot/prefs-50appearance.png)
 
-![prefs appearance](screenshot/prefs-51applications.png)
+![prefs fav apps](screenshot/prefs-51-applications.png)
 
-![prefs appearance](screenshot/prefs-52applications.png)
+![prefs portals](screenshot/prefs-52-applications.png)
 
-![prefs appearance](screenshot/prefs-54notifications.png)
+![prefs notifications](screenshot/prefs-54-notifications.png)
 
 ![prefs keyboard](screenshot/prefs-60keyboard.png)
 
 ![prefs printers](screenshot/prefs-70printers.png)
 
-![prefs security](screenshot/prefs-80security.png)
+![prefs security status](screenshot/prefs-80-security.png)
 
-![prefs security](screenshot/prefs-82security.png)
+![prefs security lock](screenshot/prefs-82-security.png)
 
 </details>
 
