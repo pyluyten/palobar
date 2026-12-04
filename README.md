@@ -1,10 +1,10 @@
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center.
+palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm.
 
 ![bar](screenshot/top-bar.png)
 
 # Why
 
-GNOME UI is excellent. By far most usual complaint is lack of customization. Meantine I felt frustrated regarding wayland shells. So instead of reinventing the wheel palobar reproduces GNOME basic UI & allow to customize *some* stuff
+GNOME UI is excellent. By far most usual complaint is lack of customization. Meantine I felt frustrated regarding wayland shells. So instead of reinventing the wheel palobar reproduces GNOME basic UI & allow to customize *some* stuff. (Note that some GNOME users already use tiling or scrolling principles, notably paperwm.)
 
 Key  principles : inform and let the user choose
 
@@ -28,7 +28,7 @@ A run command bar allows to directly run programs, or run it inside your favouri
 
 ![launcher](screenshot/run-command.png)
 
-The control center allows to check arious services like keyring or ibus/fcitx, and allow to edit non compositor items like Global Shortcuts.
+The control center allows to check various services like keyring or ibus/fcitx, and allow to edit non compositor items like Global Shortcuts.
 
 <details>
 <summary>Settings</summary>
@@ -77,7 +77,7 @@ The control center allows to check arious services like keyring or ibus/fcitx, a
 
 The code is now rust and mainly depends on gtk & gtk-layer-shell.
 
-Principe : palobar should alows display a message if some feature is unavaible because some component is missing.
+Principe : palobar should always display a message if some feature is unavaible because some component is missing.
 
 - `niri`, `sway` are the only supported compositors atm.
 - `swaybg` to set wallpaper
@@ -90,7 +90,7 @@ Principe : palobar should alows display a message if some feature is unavaible b
 - `systemctl` for power actions
 - CUPS (`lpstat`)
 
-Add grim slurp if you want to use palobar screenshot under sway (unlike niri, sway has no native screenshot).
+Add `grim`,`slurp` if you want to use palobar screenshot under sway (unlike niri, sway has no native screenshot).
 
 ## Niri Notes
 
