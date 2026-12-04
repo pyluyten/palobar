@@ -1,4 +1,4 @@
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm.
+palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
 
 ![bar](screenshot/top-bar.png)
 
@@ -10,7 +10,7 @@ Key  principles : inform and let the user choose
 
 - no hard dep : runtime dep. Let the user pick these runtime deps or choose alternatives for clipboard, background, lockscreen...
 - analyze running services, no install - for example show which portals are running
-- parse compositor config, no change. The user is the one who writes config.
+- parse compositor config, no change, *no overwriting*. The user is the one who owns his config.
 
 Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css, like the bar below (but ALL css is available, despite I shall rationalize those too many files).
 
