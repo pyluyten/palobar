@@ -1,11 +1,12 @@
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void, CString};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
+const AUTHORITY_BUS_NAME: &str = "org.freedesktop.PolicyKit1";
+const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AGENT_PATH: &str = "/io/Astal/Palobar/AuthenticationAgent";
 const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
@@ -322,7 +323,44 @@ async fn login_session(bus: &gio::DBusConnection) -> Result<String, String> {
     ))
 }
 
-async fn register(app: &gtk::Application) -> Result<(), String> {
+type Subject = (
+    &'static str,
+    std::collections::HashMap<&'static str, glib::Variant>,
+);
+
+struct Registration {
+    bus: gio::DBusConnection,
+    owner: String,
+    subject: Subject,
+    object: gio::RegistrationId,
+    active: Active,
+}
+
+impl Registration {
+    async fn unregister(&self) -> Result<(), String> {
+        self.bus
+            .call_future(
+                Some(&self.owner),
+                AUTHORITY_PATH,
+                AUTHORITY_INTERFACE,
+                "UnregisterAuthenticationAgent",
+                Some(&(&self.subject, AGENT_PATH).to_variant()),
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                3000,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn close(self) {
+        finish(&self.active, false, true);
+        let _ = self.bus.unregister_object(self.object);
+    }
+}
+
+async fn register(app: &gtk::Application) -> Result<Registration, String> {
     Library::get()?;
     let bus = gio::bus_get_future(gio::BusType::System)
         .await
@@ -333,7 +371,7 @@ async fn register(app: &gtk::Application) -> Result<(), String> {
             "/org/freedesktop/DBus",
             "org.freedesktop.DBus",
             "GetNameOwner",
-            Some(&(AUTHORITY,).to_variant()),
+            Some(&(AUTHORITY_BUS_NAME,).to_variant()),
             None,
             gio::DBusCallFlags::NO_AUTO_START,
             2000,
@@ -401,7 +439,7 @@ async fn register(app: &gtk::Application) -> Result<(), String> {
         .call_future(
             Some(&owner),
             AUTHORITY_PATH,
-            "org.freedesktop.PolicyKit1.Authority",
+            AUTHORITY_INTERFACE,
             "RegisterAuthenticationAgent",
             Some(&(subject.clone(), locale, AGENT_PATH).to_variant()),
             None,
@@ -413,31 +451,161 @@ async fn register(app: &gtk::Application) -> Result<(), String> {
         let _ = bus.unregister_object(registration);
         return Err(error.to_string());
     }
-    let registration = std::cell::Cell::new(Some(registration));
-    app.connect_shutdown(move |_| {
-        finish(&active, false, true);
-        if let Some(registration) = registration.take() {
-            let _ = bus.unregister_object(registration);
+    Ok(Registration {
+        bus,
+        owner,
+        subject,
+        object: registration,
+        active,
+    })
+}
+
+pub(crate) const CONTROL: &str = "io.Astal.Palobar.Polkit";
+pub(crate) const CONTROL_PATH: &str = "/io/Astal/Palobar/Polkit";
+
+#[derive(Default)]
+struct State {
+    agent: RefCell<Option<Registration>>,
+    busy: Cell<bool>,
+    error: RefCell<String>,
+}
+
+impl State {
+    async fn apply(&self, app: &gtk::Application, enabled: bool) -> Result<(), String> {
+        let registered = self.agent.borrow().is_some();
+        if enabled && !registered {
+            let agent = register(app).await?;
+            self.agent.replace(Some(agent));
+            eprintln!("[polkit] Authentication agent registered.");
+        } else if !enabled && registered {
+            let agent = self.agent.take().expect("registered agent");
+            if let Err(error) = agent.unregister().await {
+                self.agent.replace(Some(agent));
+                return Err(error);
+            }
+            agent.close();
         }
-    });
-    Ok(())
+        Ok(())
+    }
+
+    fn reply(&self) -> glib::Variant {
+        (
+            self.agent.borrow().is_some(),
+            self.busy.get(),
+            self.error.borrow().as_str(),
+        )
+            .to_variant()
+    }
+}
+
+fn save_enabled(file: &gio::File, enabled: bool) -> Result<(), String> {
+    let path = file.path().ok_or("Missing Palobar configuration path.")?;
+    std::fs::create_dir_all(path.parent().ok_or("Missing configuration directory.")?)
+        .map_err(|error| error.to_string())?;
+    crate::config::update_config(file, |config| {
+        config["polkitAgentEnabled"] = enabled.into();
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())
 }
 
 pub(crate) fn start(app: &gtk::Application) {
-    let file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
-    match crate::config::read_config(&file) {
-        Ok((config, _)) if config["polkitAgentEnabled"].as_bool() == Some(false) => return,
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("[polkit] Could not read Palobar configuration: {error}");
-            return;
-        }
+    if let Err(error) = start_control(app) {
+        eprintln!("[polkit] Could not start authentication agent control: {error}");
     }
-    let app = app.clone();
-    glib::spawn_future_local(async move {
-        match register(&app).await {
-            Ok(()) => eprintln!("[polkit] Authentication agent registered."),
-            Err(error) => eprintln!("[polkit] Could not register authentication agent: {error}"),
+}
+
+fn start_control(app: &gtk::Application) -> Result<(), String> {
+    let connection = app.dbus_connection().ok_or("Session bus unavailable.")?;
+    let node = gio::DBusNodeInfo::for_xml(
+        r#"<node><interface name="io.Astal.Palobar.Polkit">
+            <method name="GetState">
+                <arg type="b" direction="out"/><arg type="b" direction="out"/><arg type="s" direction="out"/>
+            </method>
+            <method name="SetEnabled"><arg type="b" direction="in"/></method>
+        </interface></node>"#,
+    )
+    .map_err(|error| error.to_string())?;
+    let interface = node
+        .lookup_interface(CONTROL)
+        .ok_or("Missing control interface.")?;
+    let file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
+    let state = Rc::new(State::default());
+    let control = connection
+        .register_object(CONTROL_PATH, &interface)
+        .method_call({
+            let app = app.downgrade();
+            let state = state.clone();
+            let file = file.clone();
+            move |_, _, _, _, method, parameters, call| {
+                if method == "GetState" {
+                    call.return_value(Some(&state.reply()));
+                    return;
+                }
+                let Some(app) = app.upgrade().filter(|_| !state.busy.replace(true)) else {
+                    call.return_dbus_error("io.Astal.Palobar.Polkit.Busy", "The agent is busy.");
+                    return;
+                };
+                let enabled: bool = parameters.child_get(0);
+                let state = state.clone();
+                let file = file.clone();
+                glib::spawn_future_local(async move {
+                    let previous = state.agent.borrow().is_some();
+                    let result = match state.apply(&app, enabled).await {
+                        Ok(()) => match save_enabled(&file, enabled) {
+                            Ok(()) => Ok(()),
+                            Err(error) => {
+                                if let Err(rollback) = state.apply(&app, previous).await {
+                                    Err(format!("{error}. Could not restore the previous agent state. {rollback}"))
+                                } else {
+                                    Err(error)
+                                }
+                            }
+                        },
+                        Err(error) => Err(error),
+                    };
+                    state.busy.set(false);
+                    match result {
+                        Ok(()) => {
+                            state.error.borrow_mut().clear();
+                            call.return_value(None);
+                        }
+                        Err(error) => {
+                            state.error.replace(error.clone());
+                            call.return_dbus_error("io.Astal.Palobar.Polkit.Failed", &error);
+                        }
+                    }
+                });
+            }
+        })
+        .build()
+        .map_err(|error| error.to_string())?;
+
+    app.connect_shutdown({
+        let state = state.clone();
+        let control = Cell::new(Some(control));
+        move |_| {
+            if let Some(agent) = state.agent.take() {
+                agent.close();
+            }
+            if let Some(control) = control.take() {
+                let _ = connection.unregister_object(control);
+            }
         }
     });
+    let enabled = crate::config::read_config(&file)
+        .map(|(config, _)| config["polkitAgentEnabled"].as_bool().unwrap_or(true))
+        .map_err(|error| error.to_string())?;
+    if enabled {
+        state.busy.set(true);
+        let app = app.clone();
+        glib::spawn_future_local(async move {
+            if let Err(error) = state.apply(&app, true).await {
+                eprintln!("[polkit] Could not register authentication agent: {error}");
+                state.error.replace(error);
+            }
+            state.busy.set(false);
+        });
+    }
+    Ok(())
 }

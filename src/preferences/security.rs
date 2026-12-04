@@ -163,8 +163,16 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
 
     let status = super::settings_subpage(&stack, &home, "status", "Status", "Back to Security");
     status.append(&label("Authentication", "prefs-group-title"));
-    status.append(&desktop_services::authentication(&status));
+    status.append(&label(
+        "A Polkit agent asks you to authenticate when an app needs permission to perform a system action.",
+        "prefs-muted",
+    ));
+    authentication(&status);
     status.append(&label("Password Keyring", "prefs-group-title"));
+    status.append(&label(
+        "A keyring securely stores passwords and other secrets for apps.",
+        "prefs-muted",
+    ));
     status.append(&desktop_services::status(
         &status,
         desktop_services::password_keyring_status,
@@ -173,6 +181,185 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
     let lock = super::settings_subpage(&stack, &home, "lock", "Lock Screen", "Back to Security");
     lock_screen(&lock, window);
     stack
+}
+
+async fn polkit_control(
+    method: &str,
+    parameters: Option<&glib::Variant>,
+) -> Result<glib::Variant, glib::Error> {
+    let bus = gio::bus_get_future(gio::BusType::Session).await?;
+    bus.call_future(
+        Some(crate::bar::APP_ID),
+        crate::polkit_agent::CONTROL_PATH,
+        crate::polkit_agent::CONTROL,
+        method,
+        parameters,
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        if method == "GetState" { 1_500 } else { 16_000 },
+    )
+    .await
+}
+
+struct Authentication {
+    status: gtk::Label,
+    toggle: gtk::Switch,
+    pending: Cell<bool>,
+    requested: Cell<Option<bool>>,
+    syncing: Cell<bool>,
+}
+
+impl Authentication {
+    async fn refresh(&self, request_error: Option<String>) {
+        let state = polkit_control("GetState", None).await;
+        let (available, active, busy, error) = match state {
+            Ok(reply) => match reply.get::<(bool, bool, String)>() {
+                Some((active, busy, error)) => (true, active, busy, error),
+                None => (false, false, false, "Invalid agent state.".into()),
+            },
+            Err(error)
+                if error.matches(gio::DBusError::ServiceUnknown)
+                    || error.matches(gio::DBusError::NameHasNoOwner)
+                    || error.matches(gio::DBusError::UnknownMethod)
+                    || error.matches(gio::DBusError::UnknownObject) =>
+            {
+                (false, false, false, String::new())
+            }
+            Err(error) => (false, false, false, error.to_string()),
+        };
+        let others = gio::spawn_blocking(desktop_services::running_polkit_agents)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let error = if error.is_empty() {
+            request_error.unwrap_or_default()
+        } else {
+            error
+        };
+        let conflict =
+            error.contains("An authentication agent already exists for the given subject");
+        let message = if busy {
+            "Updating the Palobar Polkit agent…".into()
+        } else if active {
+            if error.is_empty() {
+                "Palobar is the active Polkit agent.".into()
+            } else {
+                format!("Palobar is the active Polkit agent. {error}")
+            }
+        } else if !error.is_empty() && !conflict {
+            format!("Palobar’s Polkit agent is inactive. {error}")
+        } else if available {
+            "Palobar’s Polkit agent is inactive.".into()
+        } else {
+            "Start Palobar with run-session to use its Polkit agent.".into()
+        };
+        let others_message = if !others.is_empty() {
+            if conflict {
+                format!("Another agent is registered. Detected agent processes: {others}.")
+            } else {
+                format!("Detected Polkit agent processes: {others}.")
+            }
+        } else if conflict {
+            "Another Polkit agent is registered for this session. Its name is unavailable.".into()
+        } else {
+            String::new()
+        };
+
+        self.status.set_text(
+            &[message, others_message]
+                .into_iter()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+        self.syncing.set(true);
+        self.toggle.set_active(active);
+        self.toggle.set_sensitive(
+            self.requested.get().is_none()
+                && available
+                && !busy
+                && (active || (!conflict && others.is_empty())),
+        );
+        self.syncing.set(false);
+    }
+
+    fn update(state: &Rc<Self>, enabled: Option<bool>) {
+        if enabled.is_some() {
+            state.requested.set(enabled);
+        }
+        if state.pending.replace(true) {
+            return;
+        }
+        let state = state.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                let request_error = if let Some(enabled) = state.requested.take() {
+                    polkit_control("SetEnabled", Some(&(enabled,).to_variant()))
+                        .await
+                        .err()
+                        .map(|error| error.to_string())
+                } else {
+                    None
+                };
+                state.refresh(request_error).await;
+                if state.requested.get().is_none() {
+                    break;
+                }
+            }
+            state.pending.set(false);
+        });
+    }
+}
+
+fn authentication(page: &gtk::Box) {
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group.add_css_class("prefs-group");
+    page.append(&group);
+    let agent = row(&group, true);
+    let status = append_info(&agent, "Palobar Polkit Agent", "Checking agent status…");
+    let toggle = gtk::Switch::builder()
+        .valign(gtk::Align::Center)
+        .sensitive(false)
+        .build();
+    toggle.update_property(&[gtk::accessible::Property::Label("Palobar Polkit Agent")]);
+    agent.append(&toggle);
+    let state = Rc::new(Authentication {
+        status,
+        toggle,
+        pending: Cell::new(false),
+        requested: Cell::new(None),
+        syncing: Cell::new(false),
+    });
+    state.toggle.connect_active_notify({
+        let state = Rc::downgrade(&state);
+        move |toggle| {
+            if let Some(state) = state.upgrade().filter(|state| !state.syncing.get()) {
+                toggle.set_sensitive(false);
+                Authentication::update(&state, Some(toggle.is_active()));
+            }
+        }
+    });
+    let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
+    page.connect_map({
+        let timer = timer.clone();
+        move |_| {
+            Authentication::update(&state, None);
+            let state = Rc::downgrade(&state);
+            timer.replace(Some(glib::timeout_add_seconds_local(3, move || {
+                let Some(state) = state.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                Authentication::update(&state, None);
+                glib::ControlFlow::Continue
+            })));
+        }
+    });
+    page.connect_unmap(move |_| {
+        if let Some(timer) = timer.take() {
+            timer.remove();
+        }
+    });
 }
 
 fn lock_screen(page: &gtk::Box, window: &gtk::ApplicationWindow) {
