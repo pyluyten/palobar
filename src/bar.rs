@@ -531,6 +531,8 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         }
     });
     let started = std::cell::Cell::new(false);
+    let notification_service = std::rc::Rc::new(std::cell::OnceCell::new());
+    let active_notifications = notification_service.clone();
     app.connect_activate(move |app| {
         if started.replace(true) {
             return;
@@ -558,11 +560,14 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             }
         };
         crate::panel_popup::register_state(app, notifications.as_ref());
+        if let Some(service) = &notifications {
+            let _ = active_notifications.set(service.clone());
+        }
         if session {
             crate::session_services::start(app);
             crate::polkit_agent::start(app);
         }
-        dock.watch_workspace_focus(app);
+        dock.watch_workspace_activity(app);
         let directory = gtk::glib::user_config_dir().join("palobar");
         let file = gtk::gio::File::for_path(directory.join("config.json"));
         let previous = std::cell::Cell::new(None);
@@ -682,6 +687,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
     });
     let _hold = app.hold();
     let status = app.run_with_args::<&str>(&[]);
+    if let Some(service) = notification_service.get() {
+        service.finish_saving();
+    }
     for signal in signals {
         signal.remove();
     }

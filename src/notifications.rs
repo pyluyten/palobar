@@ -5,8 +5,10 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::Duration;
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -61,7 +63,7 @@ pub struct Snapshot {
     pub notifications: Vec<Notification>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Entry {
     notification: Notification,
     expires: Option<i64>,
@@ -100,6 +102,84 @@ impl History {
 }
 
 #[derive(Default)]
+struct PendingSave {
+    history: Option<History>,
+    closed: bool,
+}
+
+struct HistoryWriter {
+    pending: Arc<(Mutex<PendingSave>, Condvar)>,
+    worker: Cell<Option<thread::JoinHandle<()>>>,
+}
+
+impl HistoryWriter {
+    fn new(path: PathBuf) -> std::io::Result<Self> {
+        let pending = Arc::new((Mutex::new(PendingSave::default()), Condvar::new()));
+        let worker = thread::Builder::new()
+            .name("notification-history".into())
+            .spawn({
+                let pending = pending.clone();
+                move || {
+                    let (queue, ready) = &*pending;
+                    loop {
+                        let history = {
+                            let queue = queue.lock().unwrap();
+                            let mut queue = ready
+                                .wait_while(queue, |queue| !queue.closed && queue.history.is_none())
+                                .unwrap();
+                            queue.history.take()
+                        };
+                        let Some(history) = history else { break };
+                        if let Err(error) = save_history(&path, &history) {
+                            eprintln!(
+                                "[notifications] Could not save notification history: {error}"
+                            );
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            pending,
+            worker: Cell::new(Some(worker)),
+        })
+    }
+
+    fn submit(&self, history: History) {
+        let (queue, ready) = &*self.pending;
+        queue.lock().unwrap().history = Some(history);
+        ready.notify_one();
+    }
+
+    fn close(&self) {
+        let (queue, ready) = &*self.pending;
+        queue.lock().unwrap().closed = true;
+        ready.notify_one();
+    }
+
+    fn join(&self) {
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                eprintln!("[notifications] History writer stopped unexpectedly.");
+            }
+        }
+    }
+}
+
+fn save_history(path: &Path, history: &History) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    gio::File::for_path(path).replace_contents(
+        &serde_json::to_vec(history)?,
+        None,
+        false,
+        gio::FileCreateFlags::PRIVATE,
+        gio::Cancellable::NONE,
+    )?;
+    Ok(())
+}
+
+#[derive(Default)]
 struct State {
     history: History,
     unread: HashSet<u32>,
@@ -116,7 +196,7 @@ pub struct Service {
     app: glib::WeakRef<gtk::Application>,
     connection: gio::DBusConnection,
     state: RefCell<State>,
-    path: PathBuf,
+    writer: HistoryWriter,
     badges: RefCell<Vec<glib::WeakRef<gtk::Label>>>,
     toasts: RefCell<Option<Toasts>>,
     registration: RefCell<Option<(gio::RegistrationId, gio::RegistrationId)>>,
@@ -506,38 +586,22 @@ impl Service {
         if !std::mem::take(&mut state.dirty) {
             return;
         }
-        #[derive(Serialize)]
-        struct Saved<'a> {
-            entries: Vec<&'a Entry>,
-            next_id: u32,
-            dnd: bool,
-        }
-        let saved = Saved {
+        self.writer.submit(History {
             entries: state
                 .history
                 .entries
                 .iter()
                 .filter(|entry| !entry.transient)
+                .cloned()
                 .collect(),
             next_id: state.history.next_id,
             dnd: state.history.dnd,
-        };
-        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-            if let Some(directory) = self.path.parent() {
-                std::fs::create_dir_all(directory)?;
-            }
-            gio::File::for_path(&self.path).replace_contents(
-                &serde_json::to_vec(&saved)?,
-                None,
-                false,
-                gio::FileCreateFlags::PRIVATE,
-                gio::Cancellable::NONE,
-            )?;
-            Ok(())
-        })();
-        if let Err(error) = result {
-            eprintln!("[notifications] Could not save notification history: {error}");
-        }
+        });
+    }
+
+    pub(crate) fn finish_saving(&self) {
+        self.writer.close();
+        self.writer.join();
     }
 
     fn tick(self: &Rc<Self>) {
@@ -800,14 +864,8 @@ pub fn app_icon(notification: &Notification) -> gtk::Image {
     image
 }
 
-pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Service>, String> {
-    let connection = app.dbus_connection().ok_or("No session D-Bus connection")?;
-    let path = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| glib::home_dir().join(".local/state"))
-        .join("palobar/notifications.json");
-    let mut history: History = std::fs::read(&path)
+fn load_history(path: &Path) -> State {
+    let mut history: History = std::fs::read(path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default();
@@ -824,21 +882,31 @@ pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Servic
         .iter()
         .map(|entry| entry.notification.id)
         .collect();
+    State {
+        history,
+        unread,
+        ..State::default()
+    }
+}
+
+pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Service>, String> {
+    let connection = app.dbus_connection().ok_or("No session D-Bus connection")?;
+    let path = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| glib::home_dir().join(".local/state"))
+        .join("palobar/notifications.json");
     let service = Rc::new(Service {
         app: app.downgrade(),
         connection: connection.clone(),
-        state: RefCell::new(State {
-            history,
-            unread,
-            ..State::default()
-        }),
-        path,
+        state: RefCell::default(),
+        writer: HistoryWriter::new(path.clone()).map_err(|error| error.to_string())?,
         badges: RefCell::default(),
         toasts: RefCell::default(),
         registration: RefCell::default(),
         timer: RefCell::default(),
         owns_name: Cell::default(),
-        changing: Cell::default(),
+        changing: Cell::new(true),
     });
     crate::style::install(
         display,
@@ -847,14 +915,23 @@ pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Servic
     );
     let startup = service.clone();
     let enable = glib::spawn_future_local(async move {
-        if let Err(error) = startup.set_enabled(true).await {
-            eprintln!("[notifications] {error}");
+        match gio::spawn_blocking(move || load_history(&path)).await {
+            Ok(state) => {
+                startup.state.replace(state);
+                startup.update_badges();
+                if let Err(error) = startup.enable().await {
+                    eprintln!("[notifications] {error}");
+                }
+            }
+            Err(_) => eprintln!("[notifications] Could not load notification history."),
         }
+        startup.changing.set(false);
     });
     let shutdown = service.clone();
     app.connect_shutdown(move |_| {
         enable.abort();
         shutdown.disable();
+        shutdown.writer.close();
     });
     Ok(service)
 }
@@ -888,8 +965,32 @@ pub async fn dnd(toggle: bool) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_window_for, limit, History, Window};
+    use super::{first_window_for, limit, load_history, History, HistoryWriter, Window};
     use crate::compositor::WindowId;
+
+    #[test]
+    fn history_writer_flushes_latest_snapshot_on_shutdown() {
+        let directory = std::env::temp_dir().join(format!(
+            "palobar-notifications-{}",
+            gtk::glib::uuid_string_random()
+        ));
+        let path = directory.join("notifications.json");
+        let writer = HistoryWriter::new(path.clone()).unwrap();
+        for next_id in 1..=20 {
+            writer.submit(History {
+                next_id,
+                dnd: next_id == 20,
+                ..History::default()
+            });
+        }
+        writer.close();
+        writer.join();
+
+        let saved = load_history(&path).history;
+        assert_eq!(saved.next_id, 20);
+        assert!(saved.dnd);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn notification_selects_the_first_matching_window() {
