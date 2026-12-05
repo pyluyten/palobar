@@ -11,9 +11,22 @@ PAM_FLAVOR ?= auto
 PALOBAR_BIN = target/release/palobar
 PREFS_DESKTOP = io.Astal.Palobar.RustPreferences.desktop
 
-.PHONY: all build install install-desktop install-pam uninstall clean
+.DEFAULT_GOAL := help
+
+.PHONY: all help build install install-desktop install-pam uninstall clean
 
 all: build
+
+help:
+	@printf '%s\n' \
+		'Palobar Make targets:' \
+		'  make build       Build the release binary' \
+		'  make install     Install Palobar files (run make build first)' \
+		'  make uninstall   Remove files installed by make install' \
+		'  make install-pam Install the optional PAM service' \
+		'  make clean       Remove Cargo build artifacts' \
+		'' \
+		'Use PREFIX=... to change the install prefix (default: /usr/local).'
 
 build:
 	$(CARGO) build --release --locked
