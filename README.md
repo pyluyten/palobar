@@ -136,7 +136,7 @@ dependencies for main distrib
 
 ## components
 
-The start point is to spawn `palobar run-session` and include it at wm startup. It will display the panel, and offer the various services provided these are enabled.
+The start point is to spawn `palobar run` and include it at wm startup. It will display the panel, and offer the various services provided these are enabled.
 
 Almost everything may be run from the panel, however it is possible to directly invoke some component
 

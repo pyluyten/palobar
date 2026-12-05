@@ -496,14 +496,6 @@ fn build_bar(
 }
 
 pub fn run() -> gtk::glib::ExitCode {
-    run_panel(false)
-}
-
-pub fn run_session() -> gtk::glib::ExitCode {
-    run_panel(true)
-}
-
-fn run_panel(session: bool) -> gtk::glib::ExitCode {
     let app = Application::builder().application_id(APP_ID).build();
     quick_settings::register_panel_action(&app);
     calendar::register_panel_action(&app);
@@ -568,10 +560,8 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         if let Some(service) = &notifications {
             let _ = active_notifications.set(service.clone());
         }
-        if session {
-            crate::session_services::start(app);
-            crate::polkit_agent::start(app);
-        }
+        crate::session_services::start(app);
+        crate::polkit_agent::start(app);
         dock.watch_workspace_activity(app);
         let directory = gtk::glib::user_config_dir().join("palobar");
         let file = gtk::gio::File::for_path(directory.join("config.json"));
@@ -672,16 +662,14 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             Err(error) => eprintln!("[panel] Could not watch configuration: {error}"),
         }
     });
-    if session {
-        if let Err(error) = app.register(gtk::gio::Cancellable::NONE) {
-            eprintln!("[palobar] Could not register the session: {error}");
-            return gtk::glib::ExitCode::FAILURE;
-        }
-        if app.is_remote() {
-            eprintln!("[palobar] A Rust panel is already running. Stop it with palobar quit.");
-            app.run_with_args::<&str>(&[]);
-            return gtk::glib::ExitCode::FAILURE;
-        }
+    if let Err(error) = app.register(gtk::gio::Cancellable::NONE) {
+        eprintln!("[palobar] Could not register the session: {error}");
+        return gtk::glib::ExitCode::FAILURE;
+    }
+    if app.is_remote() {
+        eprintln!("[palobar] A Rust panel is already running. Stop it with palobar quit.");
+        app.run_with_args::<&str>(&[]);
+        return gtk::glib::ExitCode::FAILURE;
     }
     let signals = [libc::SIGTERM, libc::SIGINT].map(|signal| {
         let weak = app.downgrade();

@@ -248,7 +248,7 @@ impl Authentication {
         } else if available {
             "Palobar’s Polkit agent is inactive.".into()
         } else {
-            "Start Palobar with run-session to use its Polkit agent.".into()
+            "Start Palobar with run to use its Polkit agent.".into()
         };
         self.status.set_text(&message);
         self.syncing.set(true);

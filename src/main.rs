@@ -38,8 +38,7 @@ const HELP: &str = "Usage: palobar <command>
 
 Commands
   run-command            Open the command launcher
-  run-panel              Open the panel
-  run-session            Start the panel and desktop services
+  run                    Start the panel and desktop services
   toggle-dock            Toggle the standalone dock
   toggle-launcher        Toggle the applications launcher
   toggle-quick-settings  Toggle Quick Settings
@@ -130,9 +129,8 @@ fn main() -> ExitCode {
         }
         Some("screenshot") => screenshot::run(),
         Some("run-command") => run_command::run(),
-        Some("run-panel") => bar::run(),
-        Some("run-session") => start_session(),
-        Some("__run-session") => bar::run_session(),
+        Some("run") => start_session(),
+        Some("__run") => bar::run(),
         Some("quit") => panel_popup::control_action("quit"),
         Some("close-popup" | "close-popups") => panel_popup::control_action("close-popups"),
         Some("get-active-popup" | "get-unread-count" | "get-bar-state") => {
@@ -188,7 +186,7 @@ fn main() -> ExitCode {
 fn start_session() -> ExitCode {
     let environment_file = glib::home_dir().join(".config/environment.d/envvars.conf");
     if !environment_file.is_file() {
-        return bar::run_session();
+        return bar::run();
     }
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
@@ -203,7 +201,7 @@ fn start_session() -> ExitCode {
         .arg("palobar-session")
         .arg(environment_file)
         .arg(executable)
-        .arg("__run-session")
+        .arg("__run")
         .exec();
     eprintln!("[palobar] Could not load the session environment: {error}");
     ExitCode::FAILURE
