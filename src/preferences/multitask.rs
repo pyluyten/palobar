@@ -160,6 +160,10 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
 
 fn shell_settings(page: &gtk::Box) {
     dock_setting(page);
+    let (overview_row, overview) = panel_switch("Manage Overview", true);
+    overview_row.add_css_class("prefs-group");
+    overview.set_tooltip_text(Some("Show Palobar’s overlay in the compositor overview."));
+    page.append(&overview_row);
     page.append(&label("Panel", "prefs-group-title"));
     let options = gtk::Box::new(gtk::Orientation::Vertical, 0);
     options.add_css_class("prefs-group");
@@ -167,7 +171,10 @@ fn shell_settings(page: &gtk::Box) {
     main_row.add_css_class("prefs-group");
     main_row.set_margin_bottom(4);
     page.append(&main_row);
-    let mut switches = vec![("visible", false, main.clone())];
+    let mut switches = vec![
+        ("visible", false, main.clone()),
+        ("overviewEnabled", false, overview),
+    ];
     for (key, title) in crate::bar::PANEL_APPLETS {
         let (row, toggle) = panel_switch(title, false);
         options.append(&row);
@@ -374,7 +381,7 @@ fn system_monitor_setting(page: &gtk::Box) {
     });
 }
 
-fn panel_switch(title: &str, last: bool) -> (gtk::Box, gtk::Switch) {
+pub(super) fn panel_switch(title: &str, last: bool) -> (gtk::Box, gtk::Switch) {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("prefs-row");
     if last {

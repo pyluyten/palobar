@@ -209,6 +209,7 @@ fn install_hot_corner(app: &Application, monitor: &gdk::Monitor) {
 struct PanelSettings {
     visible: bool,
     hot_corner: bool,
+    overview: bool,
     applets: [bool; PANEL_APPLETS.len()],
 }
 
@@ -227,6 +228,7 @@ impl PanelSettings {
         let panel = &config["panel"];
         Some(Self {
             visible: panel["visible"].as_bool().unwrap_or(true),
+            overview: panel["overviewEnabled"].as_bool().unwrap_or(true),
             hot_corner: panel[HOT_CORNER_KEY].as_bool().unwrap_or(false),
             applets: PANEL_APPLETS.map(|(key, _)| panel[key].as_bool().unwrap_or(true)),
         })
@@ -551,8 +553,9 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
         clipboard::start_watcher(app);
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
+        let overview_enabled = std::rc::Rc::new(std::cell::Cell::new(true));
         if compositor::active().is_ok_and(|backend| backend.supports_overview()) {
-            overview::install(app, &display);
+            overview::install(app, &display, overview_enabled.clone());
         }
         let notifications = match notifications::start(app) {
             Ok(service) => Some(service),
@@ -594,8 +597,10 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
                         .unwrap_or(PanelSettings {
                             visible: true,
                             hot_corner: false,
+                            overview: true,
                             applets: [true; PANEL_APPLETS.len()],
                         });
+                overview_enabled.set(settings.overview);
                 if previous.replace(Some(settings)) == Some(settings) {
                     return;
                 }

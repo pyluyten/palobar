@@ -194,6 +194,7 @@ struct Wallpaper {
     status: gtk::Label,
     path_label: gtk::Label,
     picture: gtk::Picture,
+    preview_task: Cell<Option<glib::JoinHandle<()>>>,
     background: gtk::DrawingArea,
     color: Rc<Cell<gdk::RGBA>>,
 }
@@ -229,21 +230,51 @@ impl Wallpaper {
         } else {
             path
         });
-        let texture = if path.is_empty() {
-            None
-        } else {
-            match crate::background::load_image(path, Some((440, 248))) {
-                Ok(pixbuf) => Some(gdk::Texture::for_pixbuf(&pixbuf)),
-                Err(error) => {
-                    show_error(
-                        &self.status,
-                        Some(&format!("Could not preview wallpaper: {error}")),
+        if let Some(task) = self.preview_task.take() {
+            task.abort();
+        }
+        self.picture.set_paintable(None::<&gdk::Texture>);
+        if path.is_empty() {
+            return;
+        }
+
+        let path = PathBuf::from(path);
+        let picture = self.picture.downgrade();
+        let status = self.status.downgrade();
+        self.preview_task
+            .set(Some(glib::spawn_future_local(async move {
+                let start = std::time::Instant::now();
+                let debug = std::env::var_os("PALOBAR_DEBUG_APPEARANCE").is_some();
+                if debug {
+                    eprintln!(
+                        "[prefs appearance] Loading wallpaper preview: {}",
+                        path.display()
                     );
-                    None
                 }
-            }
-        };
-        self.picture.set_paintable(texture.as_ref());
+                let result = crate::background::load_thumbnail(&path, 440, 248).await;
+                if debug {
+                    eprintln!(
+                        "[prefs appearance] Wallpaper preview finished in {:?}: {}",
+                        start.elapsed(),
+                        if result.is_ok() { "loaded" } else { "failed" },
+                    );
+                }
+                match result {
+                    Ok(pixbuf) => {
+                        if let Some(picture) = picture.upgrade() {
+                            picture.set_paintable(Some(&gdk::Texture::for_pixbuf(&pixbuf)));
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(status) = status.upgrade() {
+                            show_error(
+                                &status,
+                                Some(&format!("Could not preview wallpaper: {error}")),
+                            );
+                        }
+                    }
+                }
+            })));
     }
 }
 
@@ -267,6 +298,8 @@ fn wallpaper(page: &gtk::Box, window: &gtk::ApplicationWindow, status: &gtk::Lab
     let color = Rc::new(Cell::new(initial_color));
 
     page.append(&label("Background", "prefs-group-title"));
+    let controls = super::management_switch(page, "Manage Background", "wallpaper");
+    let page = &controls;
     append_dependency_warning(
         page,
         "swaybg",
@@ -314,6 +347,7 @@ fn wallpaper(page: &gtk::Box, window: &gtk::ApplicationWindow, status: &gtk::Lab
         status: status.clone(),
         path_label,
         picture,
+        preview_task: Cell::new(None),
         background,
         color,
     });
@@ -323,6 +357,17 @@ fn wallpaper(page: &gtk::Box, window: &gtk::ApplicationWindow, status: &gtk::Lab
         move |_| {
             if let Some(path) = path.take() {
                 state.show_image(&path);
+            }
+        }
+    });
+
+    page.connect_unrealize({
+        let state = Rc::downgrade(&state);
+        move |_| {
+            if let Some(state) = state.upgrade() {
+                if let Some(task) = state.preview_task.take() {
+                    task.abort();
+                }
             }
         }
     });

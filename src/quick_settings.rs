@@ -166,13 +166,27 @@ fn header(card: &gtk::Box, window: &gtk::ApplicationWindow, battery: &Battery) {
         "qs-circle-btn",
     );
     let weak_window = window.downgrade();
-    lock.connect_clicked(move |_| match crate::lockscreen::launch() {
-        Ok(()) => {
-            if let Some(window) = weak_window.upgrade() {
-                window.close();
+    lock.connect_clicked(move |button| {
+        button.set_sensitive(false);
+        let (button, window) = (button.downgrade(), weak_window.clone());
+        glib::spawn_future_local(async move {
+            if let Some(button) = button.upgrade() {
+                let result = gio::spawn_blocking(crate::lockscreen::launch).await;
+                button.set_sensitive(true);
+                match result {
+                    Ok(Ok(())) => {
+                        if let Some(window) = window.upgrade() {
+                            window.close();
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        button.set_tooltip_text(Some(&error));
+                        report(&error);
+                    }
+                    Err(_) => report("Could not start the lock screen."),
+                }
             }
-        }
-        Err(error) => report(&error),
+        });
     });
     row.append(&lock);
 

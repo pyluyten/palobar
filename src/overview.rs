@@ -207,7 +207,11 @@ fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
     probes.into_iter().map(|(probe, _, _)| probe).collect()
 }
 
-pub fn install(app: &gtk::Application, display: &gdk::Display) {
+pub fn install(
+    app: &gtk::Application,
+    display: &gdk::Display,
+    enabled: std::rc::Rc<std::cell::Cell<bool>>,
+) {
     let weak_app = app.downgrade();
     let monitors = display.monitors();
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();
@@ -217,7 +221,7 @@ pub fn install(app: &gtk::Application, display: &gdk::Display) {
         let Some(app) = weak_app.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let overview_open = live.overview_open();
+        let overview_open = enabled.get() && live.overview_open();
         if was_open && !overview_open {
             launcher::close_overview_launcher(&app);
         }

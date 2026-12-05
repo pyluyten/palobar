@@ -338,6 +338,8 @@ fn authentication(page: &gtk::Box) {
 
 fn lock_screen(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     page.append(&label("Lock Screen", "prefs-group-title"));
+    let controls = super::management_switch(page, "Manage Lock Screen", "lockscreen");
+    let page = &controls;
     append_dependency_warning(
         page,
         "swayidle",

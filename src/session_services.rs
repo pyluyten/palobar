@@ -129,6 +129,9 @@ impl Child {
 }
 
 fn wallpaper(config: &Value) -> Result<Command, PathBuf> {
+    if config["enabled"].as_bool() == Some(false) {
+        return Ok(Vec::new());
+    }
     let color = config["color"]
         .as_str()
         .filter(|value| !value.is_empty())
@@ -160,6 +163,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
     let lock_command = format!("{executable} request-lock");
     let lock_delay = lock["autoLockDelaySeconds"]
         .as_f64()
+        .filter(|_| lock["enabled"].as_bool() != Some(false))
         .filter(|delay| *delay >= 0.0 && *delay < u64::MAX as f64)
         .map(|delay| delay.round() as u64);
     let blank_time = power["screenBlankEnabled"]
@@ -251,6 +255,8 @@ impl Services {
                                     .map(PathBuf::from),
                                 wallpaper["color"].as_str().map(str::to_owned),
                             );
+                        } else {
+                            crate::workspace_preview::prepare_managed_wallpaper(None, None, None);
                         }
                     }
                     Err(path) => self.wait_for_wallpaper(path),

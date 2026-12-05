@@ -165,6 +165,105 @@ fn settings_subpage(
     page
 }
 
+fn management_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk::Box {
+    let (row, toggle) = multitask::panel_switch(title, true);
+    row.add_css_class("prefs-group");
+    page.append(&row);
+    let status = label("", "error");
+    status.set_visible(false);
+    page.append(&status);
+    let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    page.append(&controls);
+    toggle
+        .bind_property("active", &controls, "sensitive")
+        .sync_create()
+        .build();
+    toggle.set_sensitive(false);
+    let directory = glib::user_config_dir().join("palobar");
+    let file = directory.join("config.json");
+    let loading = std::cell::Cell::new(true);
+    toggle.connect_active_notify({
+        let file = file.clone();
+        let status = status.downgrade();
+        move |toggle| {
+            if !toggle.is_sensitive() {
+                return;
+            }
+            toggle.set_sensitive(false);
+            let active = toggle.is_active();
+            let file = file.clone();
+            let (toggle, status) = (toggle.downgrade(), status.clone());
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || -> Result<(), String> {
+                    std::fs::create_dir_all(file.parent().expect("configuration directory"))
+                        .map_err(|error| error.to_string())?;
+                    crate::config::update_config(&gio::File::for_path(file), |config| {
+                        if config[section].is_null() {
+                            config[section] = serde_json::json!({});
+                        }
+                        let settings = config[section]
+                            .as_object_mut()
+                            .ok_or("Settings must be a JSON object.")?;
+                        settings.insert("enabled".into(), active.into());
+                        Ok(true)
+                    })
+                    .map_err(|error| error.to_string())
+                })
+                .await;
+                let error = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error),
+                    Err(_) => Some("Configuration worker stopped unexpectedly.".into()),
+                };
+                if let Some(toggle) = toggle.upgrade() {
+                    if error.is_some() {
+                        toggle.set_active(!active);
+                    }
+                    toggle.set_sensitive(true);
+                }
+                if let Some(status) = status.upgrade() {
+                    status.set_visible(error.is_some());
+                    if let Some(error) = error {
+                        status.set_text(&format!("Could not save settings. {error}"));
+                    }
+                }
+            });
+        }
+    });
+    row.connect_map({
+        let toggle = toggle.downgrade();
+        move |_| {
+            if !loading.replace(false) {
+                return;
+            }
+            let (toggle, status, file) = (toggle.clone(), status.downgrade(), file.clone());
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || {
+                    crate::config::read_config(&gio::File::for_path(file))
+                        .map(|(config, _)| config[section]["enabled"].as_bool().unwrap_or(true))
+                        .map_err(|error| error.to_string())
+                })
+                .await;
+                match result {
+                    Ok(Ok(active)) => {
+                        if let Some(toggle) = toggle.upgrade() {
+                            toggle.set_active(active);
+                            toggle.set_sensitive(true);
+                        }
+                    }
+                    _ => {
+                        if let Some(status) = status.upgrade() {
+                            status.set_text("Could not read management settings.");
+                            status.set_visible(true);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    controls
+}
+
 fn label(text: &str, class: &str) -> gtk::Label {
     let label = gtk::Label::builder()
         .label(text)

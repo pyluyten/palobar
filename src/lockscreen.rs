@@ -414,7 +414,18 @@ pub(crate) fn check_support() -> Result<(), String> {
     prerequisites().map(drop)
 }
 
+fn check_enabled() -> Result<(), String> {
+    let file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
+    if crate::config::read_config(&file)
+        .is_ok_and(|(config, _)| config["lockscreen"]["enabled"].as_bool() == Some(false))
+    {
+        return Err("The Palobar lock screen is disabled in Preferences.".into());
+    }
+    Ok(())
+}
+
 fn run_lock() -> Result<(), String> {
+    check_enabled()?;
     gtk::init().map_err(|error| error.to_string())?;
     let (display, user, native) = prerequisites()?;
     let (background, color, background_mode) = load_background();
@@ -476,6 +487,7 @@ pub fn run() -> glib::ExitCode {
 }
 
 pub fn launch() -> Result<(), String> {
+    check_enabled()?;
     start_lock(gio::SubprocessFlags::NONE).map(drop)
 }
 
