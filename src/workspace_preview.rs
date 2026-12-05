@@ -111,34 +111,53 @@ pub(crate) fn build(
     section.append(&status);
     section.set_visible(false);
 
-    let config_file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
-    let wallpaper = match crate::config::read_config(&config_file) {
-        Ok((value, _)) => value,
-        Err(error) => {
-            eprintln!(
-                "[workspaces] Could not read {}: {error}",
-                config_file.parse_name()
-            );
-            serde_json::Value::Null
-        }
-    };
-    let wallpaper = &wallpaper["wallpaper"];
-    let color = wallpaper["color"]
-        .as_str()
-        .and_then(|color| gdk::RGBA::parse(color).ok())
-        .unwrap_or_else(|| gdk::RGBA::new(0.13, 0.13, 0.15, 1.0));
-    let image = wallpaper["path"]
-        .as_str()
-        .filter(|path| !path.is_empty())
-        .and_then(
-            |path| match gdk_pixbuf::Pixbuf::from_file_at_scale(path, 384, 216, true) {
+    let wallpaper = std::rc::Rc::new(RefCell::new(None));
+    let backdrops = std::rc::Rc::new(RefCell::new(Vec::<glib::WeakRef<gtk::DrawingArea>>::new()));
+    let wallpaper_task = glib::spawn_future_local({
+        let (wallpaper, backdrops) = (wallpaper.clone(), backdrops.clone());
+        async move {
+            let config_file =
+                gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
+            let Ok((bytes, _)) = config_file.load_contents_future().await else {
+                return;
+            };
+            let Ok(config) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return;
+            };
+            let settings = &config["wallpaper"];
+            let Some(path) = settings["path"].as_str().filter(|path| !path.is_empty()) else {
+                return;
+            };
+            let result = async {
+                let stream = gio::File::for_path(path)
+                    .read_future(glib::Priority::DEFAULT)
+                    .await?;
+                gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 384, 216, true).await
+            }
+            .await;
+            let image = match result {
                 Ok(pixbuf) => crate::background::Background::new(&pixbuf),
                 Err(error) => {
                     eprintln!("[workspaces] Could not load wallpaper {path:?}: {error}");
                     None
                 }
-            },
-        );
+            };
+            if let Some(image) = image {
+                let color = settings["color"]
+                    .as_str()
+                    .and_then(|color| gdk::RGBA::parse(color).ok())
+                    .unwrap_or_else(|| gdk::RGBA::new(0.13, 0.13, 0.15, 1.0));
+                wallpaper.replace(Some((image, color)));
+                for backdrop in backdrops.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+                    if let Some(preview) = backdrop.parent() {
+                        preview.remove_css_class("wallpaper-unavailable");
+                    }
+                    backdrop.queue_draw();
+                }
+            }
+        }
+    });
+    window.connect_unrealize(move |_| wallpaper_task.abort());
 
     let launcher = window.downgrade();
     let app = window
@@ -188,6 +207,7 @@ pub(crate) fn build(
         }
         rendering.set(true);
         section.set_visible(!snapshot.0.is_empty());
+        backdrops.borrow_mut().clear();
         while let Some(child) = cards.first_child() {
             cards.remove(&child);
         }
@@ -276,20 +296,25 @@ pub(crate) fn build(
                 .content_width(239)
                 .content_height(166)
                 .build();
-            if let Some(image) = image.clone() {
-                backdrop.set_draw_func(move |_, context, width, height| {
-                    context.set_source_rgba(
-                        color.red().into(),
-                        color.green().into(),
-                        color.blue().into(),
-                        1.0,
-                    );
-                    let _ = context.paint();
-                    image.draw(context, width, height, "fill", 1.0);
-                });
-            } else {
+            if wallpaper.borrow().is_none() {
                 preview.add_css_class("wallpaper-unavailable");
             }
+            backdrops.borrow_mut().push(backdrop.downgrade());
+            backdrop.set_draw_func({
+                let wallpaper = wallpaper.clone();
+                move |_, context, width, height| {
+                    if let Some((image, color)) = wallpaper.borrow().as_ref() {
+                        context.set_source_rgba(
+                            color.red().into(),
+                            color.green().into(),
+                            color.blue().into(),
+                            1.0,
+                        );
+                        let _ = context.paint();
+                        image.draw(context, width, height, "fill", 1.0);
+                    }
+                }
+            });
             preview.set_child(Some(&backdrop));
             let icons = gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
