@@ -13,7 +13,7 @@ PREFS_DESKTOP = io.Astal.Palobar.RustPreferences.desktop
 
 .DEFAULT_GOAL := help
 
-.PHONY: all help build install install-desktop install-pam uninstall clean
+.PHONY: all help build install install-desktop install-pam uninstall-pam uninstall clean
 
 all: build
 
@@ -24,6 +24,7 @@ help:
 		'  make install     Install Palobar files (run make build first)' \
 		'  make uninstall   Remove files installed by make install' \
 		'  make install-pam Install the optional PAM service' \
+		'  make uninstall-pam Remove the unmodified Palobar PAM service' \
 		'  make clean       Remove Cargo build artifacts' \
 		'' \
 		'Use PREFIX=... to change the install prefix (default: /usr/local).'
@@ -63,6 +64,22 @@ install-pam:
 		exit 1; \
 	fi; \
 	install -Dm644 "$$template" "$$destination"
+
+uninstall-pam:
+	@set -eu; \
+	destination="$(DESTDIR)$(PAMDIR)/palobar"; \
+	if [ ! -e "$$destination" ]; then \
+		echo "No Palobar PAM service found at $$destination."; \
+		exit 0; \
+	fi; \
+	if cmp -s "$$destination" packaging/pam/palobar.arch || \
+		cmp -s "$$destination" packaging/pam/palobar.debian || \
+		cmp -s "$$destination" packaging/pam/palobar.fedora; then \
+		rm -- "$$destination"; \
+	else \
+		echo "Refusing to remove modified PAM service: $$destination" >&2; \
+		exit 1; \
+	fi
 
 uninstall:
 	rm -f "$(DESTDIR)$(BINDIR)/palobar"
