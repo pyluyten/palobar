@@ -565,6 +565,7 @@ pub fn run() -> gtk::glib::ExitCode {
         dock.watch_workspace_activity(app);
         let directory = gtk::glib::user_config_dir().join("palobar");
         let file = gtk::gio::File::for_path(directory.join("config.json"));
+        let monitors = display.monitors();
         let previous = std::cell::Cell::new(None);
         let indicator_task =
             std::rc::Rc::new(std::cell::Cell::<Option<glib::JoinHandle<()>>>::new(None));
@@ -576,10 +577,11 @@ pub fn run() -> gtk::glib::ExitCode {
                 }
             }
         });
-        let refresh = {
+        let refresh = std::rc::Rc::new({
             let tray = tray.clone();
             let app = app.downgrade();
-            move || {
+            let monitors = monitors.clone();
+            move |force: bool| {
                 let Some(app) = app.upgrade() else { return };
                 let settings =
                     PanelSettings::read(&file)
@@ -591,7 +593,8 @@ pub fn run() -> gtk::glib::ExitCode {
                             applets: [true; PANEL_APPLETS.len()],
                         });
                 overview_enabled.set(settings.overview);
-                if previous.replace(Some(settings)) == Some(settings) {
+                let unchanged = previous.replace(Some(settings)) == Some(settings);
+                if unchanged && !force {
                     return;
                 }
                 if let Some(task) = indicator_task.take() {
@@ -606,7 +609,6 @@ pub fn run() -> gtk::glib::ExitCode {
                     }
                 }
                 let tray = tray.get().and_then(Option::as_ref);
-                let monitors = display.monitors();
                 let mut views = Vec::new();
                 let mut indicators = Vec::new();
                 for index in 0..monitors.n_items() {
@@ -633,8 +635,12 @@ pub fn run() -> gtk::glib::ExitCode {
                     indicator_task.set(Some(refresh_system_indicators(indicators)));
                 }
             }
-        };
-        refresh();
+        });
+        refresh(false);
+        monitors.connect_items_changed({
+            let refresh = refresh.clone();
+            move |_, _, _, _| refresh(true)
+        });
         match std::fs::create_dir_all(&directory)
             .map_err(|error| error.to_string())
             .and_then(|()| {
@@ -652,7 +658,7 @@ pub fn run() -> gtk::glib::ExitCode {
                             .is_some_and(|name| name == std::path::Path::new("config.json"))
                     };
                     if is_config(file) || other.is_some_and(is_config) {
-                        refresh();
+                        refresh(false);
                     }
                 });
                 app.connect_shutdown(move |_| {
