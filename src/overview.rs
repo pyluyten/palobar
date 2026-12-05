@@ -138,13 +138,15 @@ fn capture(
 }
 
 fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
+    const PROBE_SIZE: i32 = 24;
+    const PROBE_DURATION: Duration = Duration::from_millis(450);
     // Wayland reports pointer coordinates only inside surfaces receiving input.
     let probes: Vec<_> = [(false, false), (true, false), (false, true), (true, true)]
         .into_iter()
         .map(|(right, bottom)| {
             let probe = gtk::Box::builder()
-                .width_request(crate::bar::HOT_CORNER_SIZE)
-                .height_request(crate::bar::HOT_CORNER_SIZE)
+                .width_request(PROBE_SIZE)
+                .height_request(PROBE_SIZE)
                 .halign(if right {
                     gtk::Align::End
                 } else {
@@ -169,7 +171,14 @@ fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
         let overlay = overlay.downgrade();
         let weak_probes = weak_probes.clone();
         let (right, bottom) = (*right, *bottom);
-        motion.connect_enter(move |_, _, _| {
+        let trigger = move |_: &gtk::EventControllerMotion, _: f64, _: f64| {
+            if !weak_probes
+                .iter()
+                .filter_map(glib::WeakRef::upgrade)
+                .any(|probe| probe.is_visible())
+            {
+                return;
+            }
             let Some(overlay) = overlay.upgrade() else {
                 return;
             };
@@ -178,13 +187,15 @@ fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
             }
             overlay.queue_allocate();
             overlay.add_overlay(&launcher::corner_ripple("overview", right, bottom));
-        });
+        };
+        motion.connect_enter(trigger.clone());
+        motion.connect_motion(trigger);
         probe.add_controller(motion);
     }
     overlay.connect_map(move |overlay| {
         let overlay = overlay.downgrade();
         let weak_probes = weak_probes.clone();
-        glib::timeout_add_local_once(Duration::from_millis(120), move || {
+        glib::timeout_add_local_once(PROBE_DURATION, move || {
             for probe in weak_probes.iter().filter_map(glib::WeakRef::upgrade) {
                 probe.set_visible(false);
             }
@@ -202,7 +213,7 @@ pub fn install(app: &gtk::Application, display: &gdk::Display) {
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();
     let live = compositor::live();
     let mut was_open = false;
-    let timer = glib::timeout_add_local(Duration::from_millis(60), move || {
+    let timer = glib::timeout_add_local(Duration::from_millis(16), move || {
         let Some(app) = weak_app.upgrade() else {
             return glib::ControlFlow::Break;
         };
