@@ -725,6 +725,7 @@ struct Wifi {
     icon: gtk::Image,
     subtitle: gtk::Label,
     list: gtk::Box,
+    status: gtk::Label,
     enabled: Cell<bool>,
     busy: Cell<bool>,
     revision: Cell<u64>,
@@ -763,6 +764,13 @@ impl Wifi {
         list.add_css_class("qs-submenu");
         list.set_visible(false);
         card.append(&list);
+        let status = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .build();
+        status.add_css_class("qs-toggle-subtitle");
+        card.append(&status);
 
         let wifi = Rc::new(Self {
             tile,
@@ -771,6 +779,7 @@ impl Wifi {
             icon,
             subtitle,
             list,
+            status,
             enabled: Cell::new(false),
             busy: Cell::new(false),
             revision: Cell::new(0),
@@ -837,12 +846,22 @@ impl Wifi {
             return;
         }
         let revision = self.revision.get();
-        let radio = command(&["nmcli", "--wait", "3", "radio", "wifi"])
-            .await
-            .ok();
+        let radio = command(&["nmcli", "--wait", "3", "radio", "wifi"]).await;
+        let mut warning = None;
+        if let Err(error) = &radio {
+            let missing = gio::spawn_blocking(|| glib::find_program_in_path("nmcli").is_none())
+                .await
+                .unwrap_or(false);
+            warning = Some(if missing {
+                "Wi-Fi requires NetworkManager’s nmcli. Install it and make sure it is in Palobar’s PATH.".to_owned()
+            } else {
+                format!("Could not query Wi-Fi. Check that NetworkManager is running. {error}")
+            });
+        }
+        let radio = radio.ok();
         let enabled = radio.as_deref() == Some("enabled");
         let mut points = if enabled {
-            command(&[
+            match command(&[
                 "nmcli",
                 "--wait",
                 "3",
@@ -856,9 +875,13 @@ impl Wifi {
                 "no",
             ])
             .await
-            .ok()
-            .map(|output| access_points(&output))
-            .unwrap_or_default()
+            {
+                Ok(output) => access_points(&output),
+                Err(error) => {
+                    warning = Some(format!("Could not list Wi-Fi networks. {error}"));
+                    Vec::new()
+                }
+            }
         } else {
             Vec::new()
         };
@@ -866,6 +889,12 @@ impl Wifi {
             return;
         }
 
+        if radio.is_none() {
+            self.list.set_visible(false);
+            set_submenu_expanded(&self.chevron, false);
+        }
+        self.status.set_text(warning.as_deref().unwrap_or_default());
+        self.status.set_visible(warning.is_some());
         self.enabled.set(enabled);
         self.button.set_sensitive(radio.is_some());
         self.chevron.set_sensitive(radio.is_some());

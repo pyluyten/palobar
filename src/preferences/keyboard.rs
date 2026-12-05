@@ -662,7 +662,7 @@ fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
     }
     let Some((registry, schema)) = shortcut_settings() else {
         list.append(&label(
-            "The GNOME Global Shortcuts settings schemas are unavailable.",
+            "Global Shortcuts editing requires the schemas from gnome-settings-daemon. Install the package and make sure its GSettings schemas are available to Palobar.",
             "prefs-muted",
         ));
         return;
