@@ -6,10 +6,6 @@
   outputs = {nixpkgs, ...}: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    pixbufLoaders = pkgs.runCommand "palobar-pixbuf-loaders.cache" {} ''
-      cat ${pkgs.gdk-pixbuf}/${pkgs.gdk-pixbuf.binaryDir}/loaders.cache \
-        ${pkgs.webp-pixbuf-loader}/${pkgs.gdk-pixbuf.binaryDir}/webp-loaders.cache > "$out"
-    '';
     gnomeSettings = pkgs.gnome-settings-daemon;
     shortcutSchemas = "${gnomeSettings.gsettings-schemas or (pkgs.lib.getLib gnomeSettings)}/share/gsettings-schemas/${gnomeSettings.name}";
     runtimeTools = with pkgs; [
@@ -46,7 +42,6 @@
       preFixup = ''
         gappsWrapperArgs+=(
           --prefix XDG_DATA_DIRS : "${shortcutSchemas}"
-          --set GDK_PIXBUF_MODULE_FILE "${pixbufLoaders}"
           --set PALOBAR_GTKSOURCE_LANGUAGE_DIR "$out/share/palobar/language-specs"
           --suffix PATH : "${pkgs.lib.makeBinPath runtimeTools}"
           --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam pkgs.polkit]}"
@@ -63,7 +58,6 @@
       meta.priority = 4;
     };
     rustShell = pkgs.mkShell {
-      GDK_PIXBUF_MODULE_FILE = "${pixbufLoaders}";
       packages = [
         pkgs.cargo
         pkgs.rustc

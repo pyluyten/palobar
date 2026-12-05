@@ -1,6 +1,126 @@
 use gtk::gdk::prelude::GdkCairoContextExt;
 use gtk::{cairo, gdk_pixbuf};
 
+use gtk::{gio, glib};
+use std::io::{BufRead, Seek};
+use std::path::Path;
+
+fn decode(
+    reader: impl BufRead + Seek,
+    size: Option<(u32, u32)>,
+) -> Result<image::RgbaImage, image::ImageError> {
+    let mut reader = image::ImageReader::new(reader).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    reader.limits(limits);
+    let image = reader.decode()?;
+    Ok(match size {
+        Some((width, height)) => image.thumbnail(width, height).into_rgba8(),
+        None => image.into_rgba8(),
+    })
+}
+
+fn pixbuf(image: image::RgbaImage) -> gdk_pixbuf::Pixbuf {
+    let (width, height) = image.dimensions();
+    gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(image.into_raw()),
+        gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        width as i32,
+        height as i32,
+        width as i32 * 4,
+    )
+}
+
+fn decode_file(
+    path: &Path,
+    size: Option<(u32, u32)>,
+) -> Result<image::RgbaImage, image::ImageError> {
+    decode(std::io::BufReader::new(std::fs::File::open(path)?), size)
+}
+
+pub(crate) fn load_image(
+    path: impl AsRef<Path>,
+    size: Option<(u32, u32)>,
+) -> Result<gdk_pixbuf::Pixbuf, glib::Error> {
+    let path = path.as_ref();
+    match decode_file(path, size) {
+        Ok(image) => Ok(pixbuf(image)),
+        Err(image::ImageError::Unsupported(_)) => match size {
+            Some((width, height)) => {
+                gdk_pixbuf::Pixbuf::from_file_at_scale(path, width as i32, height as i32, true)
+            }
+            None => gdk_pixbuf::Pixbuf::from_file(path),
+        },
+        Err(error) => Err(glib::Error::new(
+            gio::IOErrorEnum::Failed,
+            &error.to_string(),
+        )),
+    }
+}
+
+pub(crate) async fn load_thumbnail(
+    path: &Path,
+    width: u32,
+    height: u32,
+) -> Result<gdk_pixbuf::Pixbuf, glib::Error> {
+    let file = path.to_owned();
+    match gio::spawn_blocking(move || decode_file(&file, Some((width, height)))).await {
+        Ok(Ok(image)) => Ok(pixbuf(image)),
+        Ok(Err(image::ImageError::Unsupported(_))) => {
+            use gtk::prelude::*;
+            let stream = gio::File::for_path(path)
+                .read_future(glib::Priority::DEFAULT)
+                .await?;
+            gdk_pixbuf::Pixbuf::from_stream_at_scale_future(
+                &stream,
+                width as i32,
+                height as i32,
+                true,
+            )
+            .await
+        }
+        Ok(Err(error)) => Err(glib::Error::new(
+            gio::IOErrorEnum::Failed,
+            &error.to_string(),
+        )),
+        Err(_) => Err(glib::Error::new(
+            gio::IOErrorEnum::Failed,
+            "Image decoder stopped unexpectedly",
+        )),
+    }
+}
+
+pub(crate) async fn preview_bytes(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Option<gdk_pixbuf::Pixbuf> {
+    let decoded = gio::spawn_blocking(move || {
+        let result = decode(std::io::Cursor::new(&bytes), Some((width, height)));
+        (result, bytes)
+    })
+    .await
+    .ok()?;
+    match decoded {
+        (Ok(image), _) => Some(pixbuf(image)),
+        (Err(image::ImageError::Unsupported(_)), bytes) => {
+            let input = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
+            gdk_pixbuf::Pixbuf::from_stream_at_scale_future(
+                &input,
+                width as i32,
+                height as i32,
+                true,
+            )
+            .await
+            .ok()
+        }
+        _ => None,
+    }
+}
+
 pub const MODES: [&str; 5] = ["fill", "fit", "stretch", "center", "tile"];
 
 pub fn mode_index(value: Option<&str>) -> u32 {
@@ -82,6 +202,25 @@ impl Background {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_common_preview_formats_without_pixbuf_loaders() {
+        let image = image::DynamicImage::new_rgb8(48, 24);
+        for format in [
+            image::ImageFormat::WebP,
+            image::ImageFormat::Png,
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::Gif,
+            image::ImageFormat::Bmp,
+            image::ImageFormat::Tiff,
+        ] {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut encoded, format).unwrap();
+            encoded.set_position(0);
+            let thumbnail = decode(encoded, Some((12, 12))).unwrap();
+            assert_eq!(thumbnail.dimensions(), (12, 6), "{format:?}");
+        }
+    }
 
     #[test]
     fn distinguishes_center_fit_and_tile() {

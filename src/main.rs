@@ -61,11 +61,6 @@ Commands
   version                Print the Palobar version";
 
 fn main() -> ExitCode {
-    // Use the bundled loader registry, which includes WebP.
-    if let Some(loaders) = option_env!("GDK_PIXBUF_MODULE_FILE") {
-        std::env::set_var("GDK_PIXBUF_MODULE_FILE", loaders);
-    }
-
     let mut args = std::env::args_os().skip(1);
     let command = args.next().map(|command| {
         if command == "launcher" {

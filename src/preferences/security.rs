@@ -3,7 +3,7 @@ use crate::background::{mode_index, Background, MODES};
 use crate::config::{read_config, update_config};
 use crate::lockscreen;
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -65,8 +65,7 @@ impl Page {
                 .into_iter()
                 .filter(|path| !path.is_empty())
                 .find_map(|path| {
-                    let image =
-                        gdk_pixbuf::Pixbuf::from_file_at_scale(path, 440, 248, true).ok()?;
+                    let image = crate::background::load_image(path, Some((440, 248))).ok()?;
                     Background::new(&image)
                 });
             self.background.replace(background);

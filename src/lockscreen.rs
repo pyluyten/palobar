@@ -7,7 +7,7 @@ use crate::background::{mode_index, Background, MODES};
 use chrono::Local;
 use glib::translate::ToGlibPtr;
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib};
+use gtk::{gdk, gio, glib};
 use native::NativeLock;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString, OsStr};
@@ -57,7 +57,9 @@ fn texture(path: impl AsRef<std::path::Path>) -> Option<gdk::Texture> {
     if !path.is_file() {
         return None;
     }
-    gdk::Texture::from_file(&gio::File::for_path(path)).ok()
+    crate::background::load_image(path, None)
+        .ok()
+        .map(|pixbuf| gdk::Texture::for_pixbuf(&pixbuf))
 }
 
 fn load_background() -> (Option<Background>, gdk::RGBA, &'static str) {
@@ -71,7 +73,7 @@ fn load_background() -> (Option<Background>, gdk::RGBA, &'static str) {
         .filter_map(|key| config.pointer(key).and_then(serde_json::Value::as_str))
         .filter(|path| !path.is_empty())
         .find_map(|path| {
-            let image = gdk_pixbuf::Pixbuf::from_file(path).ok()?;
+            let image = crate::background::load_image(path, None).ok()?;
             Background::new(&image)
         });
     let color = config

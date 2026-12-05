@@ -1,6 +1,6 @@
 use crate::compositor::{self, Action, Change, WindowId};
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 
 use crate::background::Background;
@@ -22,11 +22,7 @@ thread_local! {
 }
 
 async fn load_thumbnail(path: &Path, color: Option<&str>) -> Option<Thumbnail> {
-    let stream = gio::File::for_path(path)
-        .read_future(glib::Priority::DEFAULT)
-        .await
-        .ok()?;
-    let pixbuf = gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 384, 216, true)
+    let pixbuf = crate::background::load_thumbnail(path, 384, 216)
         .await
         .map_err(|error| {
             eprintln!(

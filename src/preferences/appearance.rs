@@ -1,7 +1,7 @@
 use super::{append_dependency_warning, label};
 use crate::config::{read_config, update_config};
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib, pango};
+use gtk::{gdk, gio, glib, pango};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -232,7 +232,7 @@ impl Wallpaper {
         let texture = if path.is_empty() {
             None
         } else {
-            match gdk_pixbuf::Pixbuf::from_file_at_scale(path, 440, 248, true) {
+            match crate::background::load_image(path, Some((440, 248))) {
                 Ok(pixbuf) => Some(gdk::Texture::for_pixbuf(&pixbuf)),
                 Err(error) => {
                     show_error(

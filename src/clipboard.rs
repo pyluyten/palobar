@@ -1,5 +1,5 @@
 use gtk::prelude::*;
-use gtk::{gdk, gdk_pixbuf, gio, glib};
+use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -159,10 +159,7 @@ async fn image_preview(id: u64) -> Option<gdk::Texture> {
         bytes.extend_from_slice(part.as_ref());
     }
     process.0.wait_check_future().await.ok()?;
-    let input = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
-    let pixbuf = gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&input, 240, 72, true)
-        .await
-        .ok()?;
+    let pixbuf = crate::background::preview_bytes(bytes, 240, 72).await?;
     Some(gdk::Texture::for_pixbuf(&pixbuf))
 }
 
