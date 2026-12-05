@@ -1,7 +1,7 @@
 use gtk::glib;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, AsRawFd};
-use wayland_client::protocol::{wl_callback, wl_registry};
+use wayland_client::protocol::{wl_callback, wl_output, wl_registry};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1 as group, ext_workspace_handle_v1 as workspace,
@@ -11,9 +11,22 @@ use wayland_protocols::ext::workspace::v1::client::{
 #[derive(Default)]
 struct State {
     workspaces: Vec<Workspace>,
+    groups: Vec<Group>,
+    outputs: Vec<Output>,
     manager: Option<manager::ExtWorkspaceManagerV1>,
     changed: bool,
     finished: bool,
+}
+
+struct Group {
+    handle: group::ExtWorkspaceGroupHandleV1,
+    outputs: Vec<wl_output::WlOutput>,
+    workspaces: Vec<workspace::ExtWorkspaceHandleV1>,
+}
+
+struct Output {
+    handle: wl_output::WlOutput,
+    name: Option<String>,
 }
 
 pub(crate) struct Workspace {
@@ -35,13 +48,20 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         queue: &QueueHandle<Self>,
     ) {
         if let wl_registry::Event::Global {
-            name, interface, ..
+            name,
+            interface,
+            version,
         } = event
         {
             if state.manager.is_none()
                 && interface == manager::ExtWorkspaceManagerV1::interface().name
             {
                 state.manager = Some(registry.bind(name, 1, queue, ()));
+            } else if interface == wl_output::WlOutput::interface().name {
+                state.outputs.push(Output {
+                    handle: registry.bind(name, version.min(4), queue, ()),
+                    name: None,
+                });
             }
         }
     }
@@ -78,6 +98,13 @@ impl Dispatch<manager::ExtWorkspaceManagerV1, ()> for State {
                 hidden: false,
                 can_activate: false,
             }),
+            manager::Event::WorkspaceGroup { workspace_group } => {
+                state.groups.push(Group {
+                    handle: workspace_group,
+                    outputs: Vec::new(),
+                    workspaces: Vec::new(),
+                });
+            }
             manager::Event::Done => state.changed = true,
             manager::Event::Finished => state.finished = true,
             _ => {}
@@ -92,7 +119,7 @@ impl Dispatch<manager::ExtWorkspaceManagerV1, ()> for State {
 
 impl Dispatch<group::ExtWorkspaceGroupHandleV1, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         handle: &group::ExtWorkspaceGroupHandleV1,
         event: group::Event,
         _: &(),
@@ -100,7 +127,59 @@ impl Dispatch<group::ExtWorkspaceGroupHandleV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if matches!(event, group::Event::Removed) {
+            state.groups.retain(|entry| entry.handle != *handle);
             handle.destroy();
+            state.changed = true;
+            return;
+        }
+        let Some(entry) = state
+            .groups
+            .iter_mut()
+            .find(|entry| entry.handle == *handle)
+        else {
+            return;
+        };
+        match event {
+            group::Event::OutputEnter { output } => {
+                if !entry.outputs.contains(&output) {
+                    entry.outputs.push(output);
+                }
+            }
+            group::Event::OutputLeave { output } => {
+                entry.outputs.retain(|item| item != &output);
+            }
+            group::Event::WorkspaceEnter { workspace } => {
+                if !entry.workspaces.contains(&workspace) {
+                    entry.workspaces.push(workspace);
+                }
+            }
+            group::Event::WorkspaceLeave { workspace } => {
+                entry.workspaces.retain(|item| item != &workspace);
+            }
+            _ => {}
+        }
+        state.changed = true;
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(
+        state: &mut Self,
+        handle: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            if let Some(output) = state
+                .outputs
+                .iter_mut()
+                .find(|entry| entry.handle == *handle)
+            {
+                output.name = Some(name);
+                state.changed = true;
+            }
         }
     }
 }
@@ -165,6 +244,7 @@ impl Activation {
 
 pub(crate) fn observe(
     window: &gtk::ApplicationWindow,
+    output: Option<String>,
     render: impl Fn(Vec<(&Workspace, Activation)>) + 'static,
     disconnected: impl Fn() + 'static,
 ) -> bool {
@@ -190,7 +270,20 @@ pub(crate) fn observe(
         let mut visible: Vec<_> = state
             .workspaces
             .iter()
-            .filter(|entry| !entry.hidden)
+            .filter(|entry| {
+                !entry.hidden
+                    && output.as_deref().is_some_and(|output| {
+                        state.groups.iter().any(|group| {
+                            group.workspaces.contains(&entry.handle)
+                                && group.outputs.iter().any(|group_output| {
+                                    state.outputs.iter().any(|candidate| {
+                                        candidate.handle == *group_output
+                                            && candidate.name.as_deref() == Some(output)
+                                    })
+                                })
+                        })
+                    })
+            })
             .collect();
         visible.sort_by_key(|entry| entry.name.parse::<u64>().unwrap_or(u64::MAX));
         render(

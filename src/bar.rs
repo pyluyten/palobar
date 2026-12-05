@@ -45,10 +45,12 @@ fn clear_workspace_widgets(box_: &GtkBox) {
     }
 }
 
-fn refresh_workspace_widgets(box_: &GtkBox, workspaces: &[Workspace]) {
+fn refresh_workspace_widgets(box_: &GtkBox, workspaces: &[Workspace], output: Option<&str>) {
     box_.remove_css_class("wayland-workspaces");
     clear_workspace_widgets(box_);
-    for workspace in workspaces {
+    for workspace in workspaces.iter().filter(|workspace| {
+        output.is_some_and(|output| workspace.output.as_deref() == Some(output))
+    }) {
         let fallback = format!("Workspace {}", workspace.idx);
         let button = workspace_button(
             workspace.name.as_deref().unwrap_or(&fallback),
@@ -268,20 +270,30 @@ fn build_bar(
         let workspace_box = GtkBox::new(Orientation::Horizontal, 2);
         workspace_box.add_css_class("workspaces");
         left.append(&workspace_box);
+        let output = monitor.connector().map(|name| name.to_string());
         let fallback = {
-            let (window, workspace_box) = (window.downgrade(), workspace_box.downgrade());
+            let (window, workspace_box, output) = (
+                window.downgrade(),
+                workspace_box.downgrade(),
+                output.clone(),
+            );
             move || {
                 let Some(window) = window.upgrade() else {
                     return;
                 };
                 let workspace_box = workspace_box.clone();
+                let output = output.clone();
                 compositor::observe(&window, move |state, change| {
                     if matches!(
                         change,
                         Change::Initial | Change::Workspaces | Change::Disconnected
                     ) {
                         if let Some(workspace_box) = workspace_box.upgrade() {
-                            refresh_workspace_widgets(&workspace_box, &state.workspaces);
+                            refresh_workspace_widgets(
+                                &workspace_box,
+                                &state.workspaces,
+                                output.as_deref(),
+                            );
                         }
                     }
                 });
@@ -289,6 +301,7 @@ fn build_bar(
         };
         let using_wayland = crate::wayland_workspaces::observe(
             &window,
+            output,
             {
                 let workspace_box = workspace_box.downgrade();
                 move |workspaces| {
