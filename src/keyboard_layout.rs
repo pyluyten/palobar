@@ -167,8 +167,18 @@ impl Provider {
                     .await
                     .ok()?
                     .get::<(String,)>()?;
+                let args = (group,).to_variant();
+                if let Some(methods) = self
+                    .call(&bus, "FullInputMethodGroupInfo", Some(&args))
+                    .await
+                    .ok()
+                    .and_then(|reply| fcitx_group_choices(&reply))
+                    .filter(|methods| !methods.is_empty())
+                {
+                    return Some(methods);
+                }
                 let (_, methods) = self
-                    .call(&bus, "InputMethodGroupInfo", Some(&(group,).to_variant()))
+                    .call(&bus, "InputMethodGroupInfo", Some(&args))
                     .await
                     .ok()?
                     .get::<(String, Vec<(String, String)>)>()?;
@@ -213,6 +223,22 @@ impl Provider {
     }
 }
 
+fn fcitx_group_choices(reply: &glib::Variant) -> Option<Vec<(String, String)>> {
+    let methods = reply.try_child_value(4)?;
+    if methods.type_().as_str() != "a(sssssssbsa{sv})" {
+        return None;
+    }
+    methods
+        .iter()
+        .map(|method| {
+            let id = method.try_child_get::<String>(0).ok()??;
+            let name = method.try_child_get::<String>(1).ok()??;
+            let name = if name.is_empty() { id.clone() } else { name };
+            Some((id, name))
+        })
+        .collect()
+}
+
 async fn input_command(args: &[&str]) -> Option<String> {
     glib::future_with_timeout(Duration::from_secs(2), quick_settings::command(args))
         .await
@@ -231,18 +257,15 @@ async fn populate(content: gtk::Box, popover: glib::WeakRef<gtk::Popover>) {
         status.set_text("Keyboard layouts unavailable");
         return;
     };
-    let Some(choices) = provider
-        .choices()
-        .await
-        .filter(|choices| !choices.is_empty())
-    else {
+    let choices = provider.choices().await.unwrap_or_default();
+    if choices.is_empty() {
         status.set_text(&format!(
             "No keyboard layouts available from {}",
             provider.name()
         ));
-        return;
-    };
-    status.set_text(provider.name());
+    } else {
+        status.set_text(provider.name());
+    }
     let error = Label::new(None);
     error.set_wrap(true);
     error.set_visible(false);
@@ -285,6 +308,40 @@ async fn populate(content: gtk::Box, popover: glib::WeakRef<gtk::Popover>) {
             });
         });
         content.append(&button);
+    }
+    if matches!(provider, Provider::IBus) {
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let settings = gtk::Button::with_label("Open IBus Settings");
+        settings.add_css_class("flat");
+        let error = error.downgrade();
+        settings.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let (button, error, popover) = (button.downgrade(), error.clone(), popover.clone());
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(|| {
+                    gio::Subprocess::newv(
+                        &[std::ffi::OsStr::new("ibus-setup")],
+                        gio::SubprocessFlags::NONE,
+                    )
+                    .map(drop)
+                })
+                .await;
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(true);
+                }
+                if matches!(result, Ok(Ok(()))) {
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
+                } else if let Some(error) = error.upgrade() {
+                    error.set_text(
+                        "Could not open IBus Settings. Check that ibus-setup is available in PATH.",
+                    );
+                    error.set_visible(true);
+                }
+            });
+        });
+        content.append(&settings);
     }
     content.append(&error);
 }
@@ -376,6 +433,7 @@ pub(crate) fn applet(window: &ApplicationWindow) -> gtk::MenuButton {
         .propagate_natural_height(true)
         .child(&content)
         .build();
+    content.append(&Label::new(Some("Checking keyboard layouts…")));
     popover.set_child(Some(&scroll));
     menu.set_popover(Some(&popover));
     let task = std::rc::Rc::new(std::cell::Cell::new(None::<glib::JoinHandle<()>>));
