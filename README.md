@@ -122,7 +122,7 @@ and eventually install-pam
 make install-pam
 ```
 
-*ie tries to create creates `/etc/pam.d/astal-auth` if it does not exist*
+*Creates `/etc/pam.d/palobar` if it does not exist.*
 
 then see "components"
 

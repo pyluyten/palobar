@@ -3,7 +3,7 @@ use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
 
-const SERVICE: &CStr = c"astal-auth";
+const SERVICE: &CStr = c"palobar";
 const SUCCESS: c_int = 0;
 const BUFFER_ERROR: c_int = 5;
 const CONVERSATION_ERROR: c_int = 19;
@@ -208,14 +208,14 @@ pub fn session_user() -> Result<CString, &'static str> {
 }
 
 fn has_service() -> bool {
-    ["/etc/pam.d/astal-auth", "/usr/lib/pam.d/astal-auth"]
+    ["/etc/pam.d/palobar", "/usr/lib/pam.d/palobar"]
         .iter()
         .any(|path| Path::new(path).is_file())
 }
 
 pub fn check() -> Result<(), &'static str> {
     if !has_service() {
-        return Err("Configure the astal-auth PAM service to enable the lock screen.");
+        return Err("Configure the palobar PAM service to enable the lock screen.");
     }
     Pam::open().map(drop)
 }

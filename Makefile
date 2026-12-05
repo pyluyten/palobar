@@ -52,12 +52,12 @@ install-pam:
 		flavor="$${ID:-}"; \
 	fi; \
 	case "$$flavor" in \
-		arch) template=packaging/pam/astal-auth.arch ;; \
-		debian|ubuntu) template=packaging/pam/astal-auth.debian ;; \
-		fedora) template=packaging/pam/astal-auth.fedora ;; \
+		arch) template=packaging/pam/palobar.arch ;; \
+		debian|ubuntu) template=packaging/pam/palobar.debian ;; \
+		fedora) template=packaging/pam/palobar.fedora ;; \
 		*) echo "Unsupported PAM profile '$$flavor'; set PAM_FLAVOR explicitly." >&2; exit 1 ;; \
 	esac; \
-	destination="$(DESTDIR)$(PAMDIR)/astal-auth"; \
+	destination="$(DESTDIR)$(PAMDIR)/palobar"; \
 	if [ -e "$$destination" ]; then \
 		echo "Refusing to overwrite existing PAM service: $$destination" >&2; \
 		exit 1; \
