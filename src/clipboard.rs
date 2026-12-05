@@ -425,11 +425,6 @@ pub fn close(app: &gtk::Application) -> bool {
     crate::panel_popup::close(app, CLASS)
 }
 
-pub fn install_style(display: &gdk::Display) {
-    crate::style::install_accent(display);
-    crate::style::install(display, "clipboard.css", include_str!("css/clipboard.css"));
-}
-
 pub fn toggle(app: &gtk::Application, monitor: &gdk::Monitor, indicator: Option<&gtk::Button>) {
     if close(app) {
         return;

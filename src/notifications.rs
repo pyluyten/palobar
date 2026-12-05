@@ -889,7 +889,7 @@ fn load_history(path: &Path) -> State {
     }
 }
 
-pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Service>, String> {
+pub fn start(app: &gtk::Application) -> Result<Rc<Service>, String> {
     let connection = app.dbus_connection().ok_or("No session D-Bus connection")?;
     let path = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -908,11 +908,6 @@ pub fn start(app: &gtk::Application, display: &gdk::Display) -> Result<Rc<Servic
         owns_name: Cell::default(),
         changing: Cell::new(true),
     });
-    crate::style::install(
-        display,
-        "notifications.css",
-        include_str!("css/notifications.css"),
-    );
     let startup = service.clone();
     let enable = glib::spawn_future_local(async move {
         match gio::spawn_blocking(move || load_history(&path)).await {

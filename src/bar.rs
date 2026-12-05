@@ -640,17 +640,14 @@ fn run_panel(session: bool) -> gtk::glib::ExitCode {
             app.quit();
             return;
         };
-        quick_settings::install_style(&display);
-        calendar::install_style(&display);
-        clipboard::install_style(&display);
+        crate::style::install_panel(&display);
         clipboard::start_watcher(app);
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
         if compositor::active().is_ok_and(|backend| backend.supports_overview()) {
             overview::install(app, &display);
         }
-        crate::style::install(&display, "bar.css", include_str!("css/bar.css"));
-        let notifications = match notifications::start(app, &display) {
+        let notifications = match notifications::start(app) {
             Ok(service) => Some(service),
             Err(error) => {
                 eprintln!("[notifications] {error}");

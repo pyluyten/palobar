@@ -197,7 +197,6 @@ fn corner_probes(overlay: &gtk::Overlay) -> Vec<gtk::Box> {
 }
 
 pub fn install(app: &gtk::Application, display: &gdk::Display) {
-    crate::style::install(display, "overview.css", include_str!("css/overview.css"));
     let weak_app = app.downgrade();
     let monitors = display.monitors();
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();

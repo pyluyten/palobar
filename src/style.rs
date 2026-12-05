@@ -16,22 +16,22 @@ thread_local! {
 }
 
 const DEFAULT_STYLES: &[(&str, &str)] = &[
-    ("bar.css", include_str!("css/bar.css")),
-    ("calendar.css", include_str!("css/calendar.css")),
-    ("clipboard.css", include_str!("css/clipboard.css")),
     ("dock.css", include_str!("css/dock.css")),
-    ("launcher.css", include_str!("css/launcher.css")),
     ("lockscreen.css", include_str!("css/lockscreen.css")),
-    ("notifications.css", include_str!("css/notifications.css")),
     ("overview.css", include_str!("css/overview.css")),
+    ("panel.css", include_str!("css/panel.css")),
     ("preferences.css", include_str!("css/preferences.css")),
-    ("quick_settings.css", include_str!("css/quick_settings.css")),
     ("run_command.css", include_str!("css/run_command.css")),
     (
         "workspace_dialog.css",
         include_str!("css/workspace_dialog.css"),
     ),
 ];
+
+pub(crate) fn install_panel(display: &gdk::Display) {
+    install_accent(display);
+    install(display, "panel.css", include_str!("css/panel.css"));
+}
 
 pub(crate) fn config_directory() -> std::path::PathBuf {
     glib::user_config_dir().join("palobar")
