@@ -105,6 +105,7 @@ If you click on the workspaces button in the top bar, niri might move the cursor
 ## using nix
 
 under nixos (or just using nix), simply use `nix build`, `nix install` to make all components available.
+then see "components"
 
 ## other
 
@@ -123,6 +124,8 @@ make install-pam
 
 *ie tries to create creates `/etc/pam.d/astal-auth` if it does not exist*
 
+then see "components"
+
 dependencies for main distrib
 
 | Distribution | Packages                                                                                                                |
@@ -133,15 +136,16 @@ dependencies for main distrib
 
 ## components
 
-Main commands are :
+The start point is to spawn `palobar run-session` and include it at wm startup. It will display the panel, and offer the various services provided these are enabled.
 
-* `palobar run-session` (to be spawned at wm startup)
+Almost everything may be run from the panel, however it is possible to directly invoke some component
+
 * `palobar prefs` imitates gnome-control-center
 * `palobar run-command` (alt+f2 type)
-* `palobar toggle-launcher`
+* `palobar toggle-launcher` is particularly helpful on sway because there is no overview.
 * `palobar toggle-dock`
 
-Run `palobar` without arg to view all options. Some are for internal purpose.
+Run `palobar` without arg to view all options.
 
 ### Convenience appimage
 
