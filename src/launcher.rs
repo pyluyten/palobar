@@ -11,6 +11,16 @@ const ACTION: &str = "launcher-command";
 const OVERVIEW_CLASS: &str = "overview-launcher";
 const APP_ID: &str = "io.Astal.Palobar.RustLauncher";
 
+thread_local! {
+    static FOCUSED_REQUEST_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn debug(message: std::fmt::Arguments<'_>) {
+    if std::env::var_os("PALOBAR_DEBUG_LAUNCHER").is_some() {
+        eprintln!("[launcher pid={}] {message}", std::process::id());
+    }
+}
+
 struct App {
     id: String,
     name: String,
@@ -921,29 +931,139 @@ pub fn close_overview_launcher(app: &gtk::Application) {
 }
 
 fn request(app: &gtk::Application, mode: &str, index: u32, query: &str) -> glib::ExitCode {
+    debug(format_args!(
+        "request mode={mode:?} monitor_index={index} query={query:?}"
+    ));
     if let Some(window) = window(app) {
+        debug(format_args!(
+            "existing launcher found; visible={}",
+            window.is_visible()
+        ));
         if mode != "open-launcher" {
             window.close();
+            debug(format_args!("closed existing launcher"));
         }
         return glib::ExitCode::SUCCESS;
     }
     if mode == "close-launcher" {
         return glib::ExitCode::SUCCESS;
     }
+    if mode == "toggle-launcher" && index == u32::MAX {
+        debug(format_args!(
+            "no explicit monitor; resolving focused workspace output"
+        ));
+        request_focused(app, query);
+        return glib::ExitCode::SUCCESS;
+    }
     let Some(display) = gdk::Display::default() else {
         return glib::ExitCode::FAILURE;
     };
     let monitors = display.monitors();
+    debug(format_args!("display has {} monitors", monitors.n_items()));
     if let Some(monitor) = monitors
         .item(index)
         .or_else(|| monitors.item(0))
         .and_downcast::<gdk::Monitor>()
     {
+        debug(format_args!(
+            "using indexed monitor connector={:?}",
+            monitor.connector()
+        ));
         build(app, &monitor, query, mode == "open-launcher");
         glib::ExitCode::SUCCESS
     } else {
         glib::ExitCode::FAILURE
     }
+}
+
+fn request_focused(app: &gtk::Application, query: &str) {
+    if FOCUSED_REQUEST_PENDING.with(|pending| pending.replace(true)) {
+        debug(format_args!(
+            "focused-output request already pending; ignoring duplicate"
+        ));
+        return;
+    }
+    let hold = app.hold();
+    let app = app.downgrade();
+    let query = query.to_owned();
+    glib::spawn_future_local(async move {
+        let focused = crate::compositor::query(|backend| {
+            backend.workspaces().map(|workspaces| {
+                workspaces
+                    .into_iter()
+                    .find(|workspace| workspace.is_focused)
+                    .map(|workspace| {
+                        (
+                            workspace.id,
+                            workspace.idx,
+                            workspace.name,
+                            workspace.output,
+                        )
+                    })
+            })
+        })
+        .await;
+        let output = match focused {
+            Ok(Some((id, idx, name, output))) => {
+                debug(format_args!(
+                    "focused workspace id={id} idx={idx} name={name:?} output={output:?}"
+                ));
+                output
+            }
+            Ok(None) => {
+                debug(format_args!("compositor returned no focused workspace"));
+                None
+            }
+            Err(error) => {
+                debug(format_args!("focused workspace query failed: {error}"));
+                None
+            }
+        };
+        if let Some(app) = app.upgrade() {
+            if window(&app).is_none() {
+                let matched_monitor = output.as_deref().and_then(|output| {
+                    let display = gdk::Display::default()?;
+                    let monitors = display.monitors();
+                    (0..monitors.n_items())
+                        .filter_map(|index| monitors.item(index).and_downcast::<gdk::Monitor>())
+                        .find(|monitor| monitor.connector().as_deref() == Some(output))
+                });
+                if let Some(output) = output.as_deref() {
+                    debug(format_args!(
+                        "matching GDK monitor for output {output:?}: {}",
+                        matched_monitor.is_some()
+                    ));
+                }
+                let used_fallback = matched_monitor.is_none();
+                let monitor = matched_monitor.or_else(|| {
+                    gdk::Display::default()?
+                        .monitors()
+                        .item(0)
+                        .and_downcast::<gdk::Monitor>()
+                });
+                if let Some(monitor) = monitor {
+                    debug(format_args!(
+                        "showing launcher on connector={:?} geometry={:?} used_fallback={used_fallback}",
+                        monitor.connector(),
+                        monitor.geometry()
+                    ));
+                    build(&app, &monitor, &query, false);
+                } else {
+                    debug(format_args!("no GDK monitor available; launcher not shown"));
+                }
+            } else {
+                debug(format_args!(
+                    "launcher opened while resolving output; skipped duplicate"
+                ));
+            }
+        } else {
+            debug(format_args!(
+                "application was closed before output resolution finished"
+            ));
+        }
+        FOCUSED_REQUEST_PENDING.with(|pending| pending.set(false));
+        drop(hold);
+    });
 }
 
 pub(crate) fn open_from_hot_corner(app: &gtk::Application, monitor: &gdk::Monitor) {
@@ -963,7 +1083,14 @@ pub fn register_panel_action(app: &gtk::Application) {
             weak.upgrade(),
             parameter.and_then(|parameter| parameter.get::<(String, u32, String)>()),
         ) {
+            debug(format_args!(
+                "D-Bus action mode={mode:?} monitor_index={monitor} query={query:?}"
+            ));
             request(&app, &mode, monitor, &query);
+        } else {
+            debug(format_args!(
+                "D-Bus launcher action had invalid or unavailable parameters"
+            ));
         }
     });
     app.add_action(&action);
@@ -978,7 +1105,7 @@ fn arguments(args: &[OsString]) -> (&str, u32, &str) {
         .get(1)
         .and_then(|arg| arg.to_str())
         .and_then(|arg| arg.parse().ok())
-        .unwrap_or(0);
+        .unwrap_or(u32::MAX);
     let query = args
         .get(2)
         .and_then(|arg| arg.to_str())
@@ -988,6 +1115,10 @@ fn arguments(args: &[OsString]) -> (&str, u32, &str) {
 }
 
 pub fn run(args: &[OsString]) -> glib::ExitCode {
+    let (mode, monitor, query) = arguments(args);
+    debug(format_args!(
+        "run args={args:?}; parsed mode={mode:?} monitor_index={monitor} query={query:?}"
+    ));
     if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
         let panel_id = crate::bar::APP_ID;
         let path = format!("/{}", panel_id.replace('.', "/"));
@@ -1010,8 +1141,14 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
             )
             .is_ok()
         {
+            debug(format_args!(
+                "launcher request delivered to panel over D-Bus"
+            ));
             return glib::ExitCode::SUCCESS;
         }
+        debug(format_args!(
+            "panel D-Bus request unavailable; starting standalone launcher"
+        ));
     }
     let app = gtk::Application::builder()
         .application_id(APP_ID)
