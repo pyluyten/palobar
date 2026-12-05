@@ -3,6 +3,182 @@ use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf, gio, glib};
 use std::cell::RefCell;
 
+use crate::background::Background;
+use std::path::{Path, PathBuf};
+
+type Thumbnail = (Background, gdk::RGBA);
+
+#[derive(Default)]
+struct WallpaperCache {
+    managed_pid: Option<String>,
+    path: Option<PathBuf>,
+    color: Option<String>,
+    thumbnail: Option<Thumbnail>,
+    loading: Option<glib::JoinHandle<()>>,
+}
+
+thread_local! {
+    static WALLPAPER: RefCell<WallpaperCache> = RefCell::default();
+}
+
+async fn load_thumbnail(path: &Path, color: Option<&str>) -> Option<Thumbnail> {
+    let stream = gio::File::for_path(path)
+        .read_future(glib::Priority::DEFAULT)
+        .await
+        .ok()?;
+    let pixbuf = gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 384, 216, true)
+        .await
+        .map_err(|error| {
+            eprintln!(
+                "[workspaces] Could not decode wallpaper {}: {error}",
+                path.display()
+            )
+        })
+        .ok()?;
+    let color = color
+        .and_then(|color| gdk::RGBA::parse(color).ok())
+        .unwrap_or_else(|| gdk::RGBA::new(0.13, 0.13, 0.15, 1.0));
+    Some((Background::new(&pixbuf)?, color))
+}
+
+pub(crate) fn prepare_managed_wallpaper(
+    pid: Option<String>,
+    path: Option<PathBuf>,
+    color: Option<String>,
+) {
+    WALLPAPER.with_borrow_mut(|cache| {
+        if cache.managed_pid == pid && cache.path == path && cache.color == color {
+            return;
+        }
+        if let Some(task) = cache.loading.take() {
+            task.abort();
+        }
+        cache.managed_pid = pid;
+        cache.path = path.clone();
+        cache.color = color.clone();
+        cache.thumbnail = None;
+        if let Some(path) = path {
+            cache.loading = Some(glib::spawn_future_local(async move {
+                let thumbnail = load_thumbnail(&path, color.as_deref()).await;
+                WALLPAPER.with_borrow_mut(|cache| {
+                    cache.thumbnail = thumbnail;
+                    cache.loading.take();
+                });
+            }));
+        }
+    });
+}
+
+enum ExternalWallpaper {
+    Absent,
+    Unavailable,
+    Image(PathBuf),
+}
+
+fn external_wallpaper(
+    output: Option<&str>,
+    managed_pid: Option<&str>,
+) -> std::io::Result<ExternalWallpaper> {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let mut matched = None;
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        if managed_pid.is_some_and(|pid| entry.file_name() == pid) {
+            continue;
+        }
+        let process = entry.path();
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+            || !entry.metadata().is_ok_and(|metadata| metadata.uid() == uid)
+        {
+            continue;
+        }
+        let Ok(exe) = process.join("exe").read_link() else {
+            continue;
+        };
+        if !matches!(
+            exe.file_name().and_then(OsStr::to_str),
+            Some("swaybg" | ".swaybg-wrapped")
+        ) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(process.join("cmdline")) else {
+            continue;
+        };
+        let mut args = bytes
+            .split(|byte| *byte == 0)
+            .filter(|arg| !arg.is_empty())
+            .skip(1);
+        let mut current = b"*".as_slice();
+        let mut global = None;
+        let mut specific = None;
+        while let Some(arg) = args.next() {
+            let (flag, inline) = arg
+                .iter()
+                .position(|byte| *byte == b'=')
+                .map_or((arg, None), |index| {
+                    (&arg[..index], Some(&arg[index + 1..]))
+                });
+            if matches!(
+                flag,
+                b"-o" | b"--output" | b"-i" | b"--image" | b"-c" | b"--color" | b"-m" | b"--mode"
+            ) {
+                let Some(value) = inline.or_else(|| args.next()) else {
+                    break;
+                };
+                let settings = if current == b"*" {
+                    Some(&mut global)
+                } else if output.is_some_and(|output| output.as_bytes() == current) {
+                    Some(&mut specific)
+                } else {
+                    None
+                };
+                match flag {
+                    b"-o" | b"--output" => current = value,
+                    b"-i" | b"--image" => {
+                        if let Some(settings) = settings {
+                            *settings = Some(Some(PathBuf::from(OsStr::from_bytes(value))));
+                        }
+                    }
+                    _ => {
+                        if let Some(settings) = settings {
+                            if settings.is_none() {
+                                *settings = Some(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(image) = specific.or(global) {
+            if matched.is_some() {
+                return Ok(ExternalWallpaper::Unavailable);
+            }
+            matched = Some(image.and_then(|path| {
+                if path.is_absolute() {
+                    Some(path)
+                } else {
+                    process
+                        .join("cwd")
+                        .read_link()
+                        .ok()
+                        .map(|cwd| cwd.join(path))
+                }
+            }));
+        }
+    }
+    Ok(match matched {
+        Some(Some(path)) => ExternalWallpaper::Image(path),
+        Some(None) => ExternalWallpaper::Unavailable,
+        None => ExternalWallpaper::Absent,
+    })
+}
+
 #[derive(Clone, glib::Boxed)]
 #[boxed_type(name = "PalobarWorkspaceWindow")]
 struct DraggedWindow(WindowId);
@@ -111,49 +287,42 @@ pub(crate) fn build(
     section.append(&status);
     section.set_visible(false);
 
-    let wallpaper = std::rc::Rc::new(RefCell::new(None));
+    let wallpaper = std::rc::Rc::new(RefCell::new(
+        WALLPAPER.with_borrow(|cache| cache.thumbnail.clone()),
+    ));
     let backdrops = std::rc::Rc::new(RefCell::new(Vec::<glib::WeakRef<gtk::DrawingArea>>::new()));
+    let output = monitor.connector().map(|name| name.to_string());
     let wallpaper_task = glib::spawn_future_local({
         let (wallpaper, backdrops) = (wallpaper.clone(), backdrops.clone());
         async move {
-            let config_file =
-                gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
-            let Ok((bytes, _)) = config_file.load_contents_future().await else {
-                return;
-            };
-            let Ok(config) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                return;
-            };
-            let settings = &config["wallpaper"];
-            let Some(path) = settings["path"].as_str().filter(|path| !path.is_empty()) else {
-                return;
-            };
-            let result = async {
-                let stream = gio::File::for_path(path)
-                    .read_future(glib::Priority::DEFAULT)
-                    .await?;
-                gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 384, 216, true).await
-            }
-            .await;
-            let image = match result {
-                Ok(pixbuf) => crate::background::Background::new(&pixbuf),
-                Err(error) => {
-                    eprintln!("[workspaces] Could not load wallpaper {path:?}: {error}");
-                    None
-                }
-            };
-            if let Some(image) = image {
-                let color = settings["color"]
-                    .as_str()
-                    .and_then(|color| gdk::RGBA::parse(color).ok())
-                    .unwrap_or_else(|| gdk::RGBA::new(0.13, 0.13, 0.15, 1.0));
-                wallpaper.replace(Some((image, color)));
-                for backdrop in backdrops.borrow().iter().filter_map(glib::WeakRef::upgrade) {
-                    if let Some(preview) = backdrop.parent() {
-                        preview.remove_css_class("wallpaper-unavailable");
+            let managed_pid = WALLPAPER.with_borrow(|cache| cache.managed_pid.clone());
+            let external = gio::spawn_blocking(move || {
+                external_wallpaper(output.as_deref(), managed_pid.as_deref())
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
+            let thumbnail = match external {
+                Some(ExternalWallpaper::Image(path)) => load_thumbnail(&path, None).await,
+                Some(ExternalWallpaper::Unavailable) => None,
+                _ => {
+                    while WALLPAPER.with_borrow(|cache| cache.loading.is_some()) {
+                        glib::timeout_future(std::time::Duration::from_millis(40)).await;
                     }
-                    backdrop.queue_draw();
+                    WALLPAPER.with_borrow(|cache| cache.thumbnail.clone())
                 }
+            };
+            let available = thumbnail.is_some();
+            wallpaper.replace(thumbnail);
+            for backdrop in backdrops.borrow().iter().filter_map(glib::WeakRef::upgrade) {
+                if let Some(preview) = backdrop.parent() {
+                    if available {
+                        preview.remove_css_class("wallpaper-unavailable");
+                    } else {
+                        preview.add_css_class("wallpaper-unavailable");
+                    }
+                }
+                backdrop.queue_draw();
             }
         }
     });

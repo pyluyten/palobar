@@ -241,6 +241,17 @@ impl Services {
                         }
                         self.wallpaper_retries.set(0);
                         Child::update(&self.wallpaper, command);
+                        if let Some(process) = self.wallpaper.borrow().process.as_ref() {
+                            let wallpaper = &config["wallpaper"];
+                            crate::workspace_preview::prepare_managed_wallpaper(
+                                process.identifier().map(|pid| pid.to_string()),
+                                wallpaper["path"]
+                                    .as_str()
+                                    .filter(|path| !path.is_empty())
+                                    .map(PathBuf::from),
+                                wallpaper["color"].as_str().map(str::to_owned),
+                            );
+                        }
                     }
                     Err(path) => self.wait_for_wallpaper(path),
                 }
