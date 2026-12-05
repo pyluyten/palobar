@@ -269,7 +269,40 @@ fn load_completions(target: CompletionTarget) {
 }
 
 fn build_window(app: &Application) {
+    let hold = app.hold();
+    let app = app.downgrade();
+    glib::spawn_future_local(async move {
+        let output = crate::compositor::query(|backend| {
+            backend.workspaces().map(|workspaces| {
+                workspaces
+                    .into_iter()
+                    .find(|workspace| workspace.is_focused)
+                    .and_then(|workspace| workspace.output)
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        let monitor = output.as_deref().and_then(|output| {
+            let display = gdk::Display::default()?;
+            let monitors = display.monitors();
+            (0..monitors.n_items())
+                .filter_map(|index| monitors.item(index).and_downcast::<gdk::Monitor>())
+                .find(|monitor| monitor.connector().as_deref() == Some(output))
+        });
+        build_window_on_monitor(&app, monitor.as_ref());
+        drop(hold);
+    });
+}
+
+fn build_window_on_monitor(app: &Application, monitor: Option<&gdk::Monitor>) {
     if let Some(window) = app.windows().into_iter().find(|window| window.is_visible()) {
+        if let Some(monitor) = monitor {
+            window.set_monitor(Some(monitor));
+        }
         window.present();
         return;
     }
@@ -285,11 +318,8 @@ fn build_window(app: &Application) {
     window.set_layer(Layer::Overlay);
     window.set_keyboard_mode(KeyboardMode::Exclusive);
     window.set_exclusive_zone(0);
-    if let Some(display) = gdk::Display::default() {
-        let monitors = display.monitors();
-        if let Some(monitor) = monitors.item(0).and_downcast::<gdk::Monitor>() {
-            window.set_monitor(Some(&monitor));
-        }
+    if let Some(monitor) = monitor {
+        window.set_monitor(Some(monitor));
     }
     for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
         window.set_anchor(edge, true);
