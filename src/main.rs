@@ -8,6 +8,7 @@ mod config;
 mod dock;
 mod history;
 mod input_region;
+mod keyboard_layout;
 mod launcher;
 mod lockscreen;
 mod monitoring;

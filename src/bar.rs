@@ -154,99 +154,6 @@ fn refresh_system_indicators(indicators: Vec<SystemIndicators>) -> glib::JoinHan
     })
 }
 
-async fn active_keyboard_layout() -> Option<(&'static str, String)> {
-    if let Some(engine) = indicator_command(&["ibus", "engine"]).await {
-        let engine = engine.trim();
-        if !engine.is_empty() && engine != "(null)" {
-            return Some(("IBus", engine.to_owned()));
-        }
-    }
-
-    if let Ok(Ok(bus)) = glib::future_with_timeout(
-        Duration::from_secs(2),
-        gtk::gio::bus_get_future(gtk::gio::BusType::Session),
-    )
-    .await
-    {
-        for (name, path, interface, method) in [
-            (
-                "org.fcitx.Fcitx5",
-                "/controller",
-                "org.fcitx.Fcitx.Controller1",
-                "CurrentInputMethod",
-            ),
-            (
-                "org.fcitx.Fcitx",
-                "/inputmethod",
-                "org.fcitx.Fcitx.InputMethod",
-                "GetCurrentIM",
-            ),
-        ] {
-            let reply = bus
-                .call_future(
-                    Some(name),
-                    path,
-                    interface,
-                    method,
-                    None,
-                    Some(glib::VariantTy::new("(s)").unwrap()),
-                    gtk::gio::DBusCallFlags::NO_AUTO_START,
-                    1000,
-                )
-                .await;
-            if let Some((engine,)) = reply.ok().and_then(|reply| reply.get::<(String,)>()) {
-                if !engine.trim().is_empty() {
-                    return Some(("Fcitx", engine));
-                }
-            }
-        }
-    }
-
-    let layouts = compositor::query(|backend| backend.keyboard_layouts())
-        .await
-        .ok()?;
-    layouts
-        .names
-        .get(layouts.current_idx)
-        .cloned()
-        .map(|name| ("Compositor", name))
-}
-
-fn keyboard_layout_applet(window: &ApplicationWindow) -> Label {
-    let label = Label::new(Some("—"));
-    label.add_css_class("panel-button");
-    label.add_css_class("keyboard-layout");
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    label.set_max_width_chars(12);
-    label.set_tooltip_text(Some("Checking keyboard layout…"));
-    let weak = label.downgrade();
-    let task = glib::spawn_future_local(async move {
-        loop {
-            let layout = active_keyboard_layout().await;
-            let Some(label) = weak.upgrade() else { break };
-            if let Some((provider, name)) = layout {
-                let short = name
-                    .strip_prefix("keyboard-")
-                    .or_else(|| name.strip_prefix("fcitx-keyboard-"))
-                    .or_else(|| {
-                        name.strip_prefix("xkb:")
-                            .and_then(|rest| rest.split(':').next())
-                    })
-                    .unwrap_or(&name);
-                label.set_text(short);
-                label.set_tooltip_text(Some(&format!("Keyboard layout · {provider} · {name}")));
-            } else {
-                label.set_text("—");
-                label.set_tooltip_text(Some("Keyboard layout unavailable"));
-            }
-            drop(label);
-            glib::timeout_future(Duration::from_secs(2)).await;
-        }
-    });
-    window.connect_unrealize(move |_| task.abort());
-    label
-}
-
 pub(crate) const HOT_CORNER_SIZE: i32 = 12;
 const HOT_CORNER_CLASS: &str = "palobar-hot-corner";
 pub(crate) const HOT_CORNER_KEY: &str = "launcherHotCorner";
@@ -485,7 +392,7 @@ fn build_bar(
         }
     }
     if keyboard_layout {
-        right.append(&keyboard_layout_applet(&window));
+        right.append(&crate::keyboard_layout::applet(&window));
     }
     let clipboard = clipboard_history.then(|| {
         let clipboard = Button::builder()
