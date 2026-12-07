@@ -169,7 +169,7 @@ See [TODO](TODO.md).
 
 ### Experimental Global Shortcuts portal for Niri
 
-This prototype asks for confirmation when an app registers shortcuts. Enter a GTK accelerator such as `<Super>a` next to the action you want and leave the other fields empty. Palobar saves choices per application and action and restores them when the application registers again. View them in Preferences → Keyboard → Shortcuts. The prototype uses its own confirmation dialog, and the GNOME registry editor is still available separately.
+This prototype asks for confirmation when an app registers shortcuts. Enter a GTK accelerator such as `<Super>a` next to the action you want and leave the other fields empty. Palobar saves choices per application and action and restores them when the application registers again. Open the Global Shortcuts window with `palobar global-shortcuts` or from Preferences → Keyboard → Shortcuts. Application requests use the same shortcut editor, focused on the requesting application. Saved Palobar edits apply when the application registers again.
 
 The Nix package ships the backend descriptor. Palobar exposes the backend under `io.Palobar.Panel` when you start `palobar run` under Niri.
 

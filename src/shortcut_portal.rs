@@ -46,7 +46,7 @@ pub(crate) struct SavedShortcut {
     pub accelerator: String,
 }
 
-type AppBindings = std::collections::BTreeMap<String, SavedShortcut>;
+pub(crate) type AppBindings = std::collections::BTreeMap<String, SavedShortcut>;
 pub(crate) type SavedBindings = std::collections::BTreeMap<String, AppBindings>;
 
 fn settings_path() -> std::path::PathBuf {
@@ -63,7 +63,7 @@ pub(crate) async fn saved_bindings() -> Result<SavedBindings, String> {
     .map_err(|_| "Could not read saved shortcuts.".to_owned())?
 }
 
-async fn save_bindings(app_id: String, bindings: AppBindings) -> Result<(), String> {
+pub(crate) async fn save_bindings(app_id: String, bindings: AppBindings) -> Result<(), String> {
     gio::spawn_blocking(move || {
         let path = settings_path();
         std::fs::create_dir_all(path.parent().expect("settings directory"))
@@ -192,7 +192,7 @@ async fn choose(
         .application(app)
         .title("Global Shortcuts")
         .modal(true)
-        .default_width(420)
+        .default_width(760)
         .build();
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Allow", gtk::ResponseType::Accept);
@@ -206,30 +206,33 @@ async fn choose(
         .max_content_height(440)
         .propagate_natural_height(true)
         .build();
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    crate::style::install(
+        &gtk::prelude::WidgetExt::display(&dialog),
+        "preferences.css",
+        include_str!("css/preferences.css"),
+    );
+    area.add_css_class("prefs-page-body");
+    let (rows, entries) = crate::preferences::keyboard::shortcut_editor(
+        app_id,
+        shortcuts.iter().map(|(id, props)| {
+            (
+                id.clone(),
+                SavedShortcut {
+                    description: props
+                        .get("description")
+                        .and_then(glib::Variant::str)
+                        .unwrap_or(id)
+                        .to_owned(),
+                    accelerator: known
+                        .get(id)
+                        .map(|binding| binding.accelerator.clone())
+                        .unwrap_or_default(),
+                },
+            )
+        }),
+    );
     scroll.set_child(Some(&rows));
     area.append(&scroll);
-    let mut entries = Vec::new();
-    for (id, properties) in shortcuts {
-        let description = properties
-            .get("description")
-            .and_then(glib::Variant::str)
-            .unwrap_or(&id);
-        let label = gtk::Label::new(Some(description));
-        label.set_wrap(true);
-        rows.append(&label);
-        let entry = gtk::Entry::builder()
-            .placeholder_text("Example: <Super>a")
-            .text(
-                known
-                    .get(id)
-                    .map_or("", |binding| binding.accelerator.as_str()),
-            )
-            .build();
-        entry.update_property(&[gtk::accessible::Property::Label(description)]);
-        rows.append(&entry);
-        entries.push((id.clone(), entry));
-    }
     let node = gio::DBusNodeInfo::for_xml(XML).expect("portal XML");
     let interface = node
         .lookup_interface("org.freedesktop.impl.portal.Request")
@@ -261,31 +264,42 @@ async fn choose(
         .get_mut(path)
         .expect("present session")
         .dialog = Some(dialog.clone());
-    let response = dialog.run_future().await;
+    let status = gtk::Label::new(None);
+    status.add_css_class("error");
+    status.set_wrap(true);
+    area.append(&status);
+    let result = loop {
+        if dialog.run_future().await != gtk::ResponseType::Accept {
+            break Err(1);
+        }
+        let bindings: Option<Vec<_>> = entries
+            .iter()
+            .filter_map(|(id, _, entry)| {
+                let text = entry.text();
+                let text = text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                Some(
+                    gtk::accelerator_parse(text)
+                        .filter(|(key, modifiers)| gtk::accelerator_valid(*key, *modifiers))
+                        .map(|(key, modifiers)| {
+                            (id.clone(), gtk::accelerator_name(key, modifiers).into())
+                        }),
+                )
+            })
+            .collect();
+        if let Some(bindings) = bindings {
+            break Ok(bindings);
+        }
+        status.set_text("Enter a valid shortcut for each action, or leave it blank to disable it.");
+    };
     dialog.destroy();
     let _ = bus.unregister_object(registration);
     if let Some(session) = state.borrow_mut().sessions.get_mut(path) {
         session.dialog = None;
     }
-    if response != gtk::ResponseType::Accept {
-        return Err(1);
-    }
-    entries
-        .into_iter()
-        .filter_map(|(id, entry)| {
-            let text = entry.text();
-            let text = text.trim();
-            if text.is_empty() {
-                return None;
-            }
-            Some(
-                gtk::accelerator_parse(text)
-                    .filter(|(key, modifiers)| gtk::accelerator_valid(*key, *modifiers))
-                    .map(|(key, modifiers)| (id, gtk::accelerator_name(key, modifiers).into()))
-                    .ok_or(2),
-            )
-        })
-        .collect()
+    result
 }
 
 pub(crate) fn start(app: &gtk::Application) -> Result<(), glib::Error> {

@@ -765,8 +765,23 @@ fn remove_shortcut_button(
 }
 
 fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
-    while let Some(child) = list.first_child() {
-        list.remove(&child);
+    let mut child = list.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Some(group) = widget.downcast_ref::<gtk::Box>() {
+            let mut section = group.first_child();
+            while let Some(item) = section {
+                section = item.next_sibling();
+                if item.has_css_class("gnome-shortcuts-section") {
+                    group.remove(&item);
+                }
+            }
+            if group.first_child() == group.last_child() {
+                list.remove(group);
+            }
+        } else {
+            list.remove(&widget);
+        }
     }
     let Some((registry, schema)) = shortcut_settings() else {
         list.append(&label(
@@ -794,27 +809,17 @@ fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
         let name = desktop
             .as_ref()
             .map_or_else(|| app_id.to_string(), |app| app.display_name().into());
+        let group = shortcut_group(list, &app_id);
         let application = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        application.add_css_class("prefs-group");
-        list.append(&application);
+        application.add_css_class("gnome-shortcuts-section");
+        group.append(&application);
         let header = row(&application, false);
-        if let Some(icon) = desktop.and_then(|app| app.icon()) {
-            let image = gtk::Image::from_gicon(&icon);
-            image.set_pixel_size(32);
-            header.append(&image);
-        }
-        let identity = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        identity.set_hexpand(true);
-        if name != app_id.as_str() {
-            identity.append(&label(&name, "prefs-group-title"));
-        }
-        let identifier = label(&app_id, "prefs-muted");
-        identifier.set_selectable(true);
-        identity.append(&identifier);
-        header.append(&identity);
-        header.append(&remove_shortcut_button(
-            window, list, &settings, &app_id, None,
-        ));
+        let source = label("GNOME Shortcuts", "prefs-muted");
+        source.set_hexpand(true);
+        header.append(&source);
+        let remove_all = remove_shortcut_button(window, list, &settings, &app_id, None);
+        remove_all.set_label("Remove All GNOME Shortcuts");
+        header.append(&remove_all);
         let count = shortcuts.len();
         for (index, (id, properties)) in shortcuts.into_iter().enumerate() {
             let description = properties
@@ -886,64 +891,181 @@ fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
     }
 }
 
-fn global_shortcuts(page: &gtk::Box, window: &glib::WeakRef<gtk::ApplicationWindow>) {
-    page.append(&label("Global Shortcuts", "prefs-group-title"));
+fn shortcut_group(list: &gtk::Box, app_id: &str) -> gtk::Box {
+    let mut child = list.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if widget.widget_name() == app_id {
+            if let Ok(group) = widget.downcast::<gtk::Box>() {
+                return group;
+            }
+        }
+    }
+    let section = shortcut_header(app_id);
+    list.append(&section);
+    section
+}
+
+fn shortcut_header(app_id: &str) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    section.add_css_class("prefs-group");
+    section.set_widget_name(app_id);
+    let header = row(&section, false);
+    let desktop = gio::DesktopAppInfo::new(&format!("{app_id}.desktop"));
+    if let Some(icon) = desktop.as_ref().and_then(|app| app.icon()) {
+        header.append(&gtk::Image::from_gicon(&icon));
+    }
+    let identity = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    if let Some(desktop) = desktop {
+        identity.append(&label(&desktop.display_name(), "prefs-row-title"));
+    }
+    identity.append(&label(app_id, "prefs-muted"));
+    header.append(&identity);
+    section
+}
+
+pub(crate) fn shortcut_editor(
+    app_id: &str,
+    bindings: impl IntoIterator<Item = (String, crate::shortcut_portal::SavedShortcut)>,
+) -> (gtk::Box, Vec<(String, String, gtk::Entry)>) {
+    let section = shortcut_header(app_id);
+    let (editor, entries) = shortcut_fields(bindings);
+    section.append(&editor);
+    (section, entries)
+}
+
+fn shortcut_fields(
+    bindings: impl IntoIterator<Item = (String, crate::shortcut_portal::SavedShortcut)>,
+) -> (gtk::Box, Vec<(String, String, gtk::Entry)>) {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let mut entries = Vec::new();
+    for (id, binding) in bindings {
+        let item = row(&section, false);
+        let description = label(&binding.description, "prefs-row-title");
+        description.set_hexpand(true);
+        item.append(&description);
+        let entry = gtk::Entry::builder()
+            .text(binding.accelerator)
+            .placeholder_text("Disabled")
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label(&binding.description)]);
+        item.append(&entry);
+        let record = gtk::ToggleButton::with_label("Record");
+        item.append(&record);
+        record.connect_toggled(|button| {
+            button.set_label(if button.is_active() {
+                "Press a Shortcut…"
+            } else {
+                "Record"
+            });
+            if button.is_active() {
+                button.grab_focus();
+            }
+        });
+        record.connect_has_focus_notify(|button| {
+            if !button.has_focus() {
+                button.set_active(false);
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak_entry = entry.downgrade();
+        keys.connect_key_pressed(move |controller, key, _, mods| {
+            let Some(button) = controller.widget().and_downcast::<gtk::ToggleButton>() else {
+                return glib::Propagation::Proceed;
+            };
+            if !button.is_active() {
+                return glib::Propagation::Proceed;
+            }
+            let mods = mods & gtk::accelerator_get_default_mod_mask();
+            if key == gdk::Key::Escape {
+                button.set_active(false);
+            } else if gtk::accelerator_valid(key, mods) {
+                if let Some(entry) = weak_entry.upgrade() {
+                    entry.set_text(&gtk::accelerator_name(key.to_lower(), mods));
+                }
+                button.set_active(false);
+            }
+            glib::Propagation::Stop
+        });
+        record.add_controller(keys);
+        entries.push((id, binding.description, entry));
+    }
+    (section, entries)
+}
+
+pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     page.append(&desktop_services::status(page, global_shortcuts_status));
     let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.append(&list);
-    let saved = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    page.insert_child_after(&saved, list.prev_sibling().as_ref());
+    let saved = list.downgrade();
+    let parent = window.downgrade();
     page.connect_map(move |_| {
-        let saved = saved.downgrade();
+        let (saved, parent) = (saved.clone(), parent.clone());
         glib::spawn_future_local(async move {
             let result = crate::shortcut_portal::saved_bindings().await;
-            let Some(saved) = saved.upgrade() else { return };
+            let (Some(saved), Some(parent)) = (saved.upgrade(), parent.upgrade()) else {
+                return;
+            };
             while let Some(child) = saved.first_child() {
                 saved.remove(&child);
             }
             let bindings = match result {
-                Ok(bindings) if bindings.is_empty() => return,
                 Ok(bindings) => bindings,
                 Err(error) => {
                     saved.append(&label(
                         &format!("Could not load Palobar shortcuts. {error}"),
                         "prefs-muted",
                     ));
-                    return;
+                    Default::default()
                 }
             };
-            saved.append(&label("Saved Palobar Shortcuts", "prefs-group-title"));
             for (id, bindings) in bindings {
-                let desktop = gio::DesktopAppInfo::new(&format!("{id}.desktop"));
-                let name = desktop.as_ref().map(|app| app.display_name());
-                let section = group(
-                    &saved,
-                    name.as_deref().unwrap_or(&id),
-                    name.as_ref().map(|_| id.as_str()),
-                );
-                for (index, binding) in bindings.values().enumerate() {
-                    let item = row(&section, index + 1 == bindings.len());
-                    item.append(&label(&binding.description, "prefs-row-title"));
-                    let trigger = gtk::accelerator_parse(&binding.accelerator)
-                        .map(|(key, mods)| gtk::accelerator_get_label(key, mods).to_string())
-                        .unwrap_or_else(|| binding.accelerator.clone());
-                    item.append(&label(
-                        if trigger.is_empty() {
-                            "Disabled"
-                        } else {
-                            &trigger
-                        },
-                        "prefs-muted",
-                    ));
-                }
+                let group = shortcut_group(&saved, &id);
+                let heading = row(&group, false);
+                heading.append(&label("Saved Palobar Shortcuts", "prefs-muted"));
+                let (section, entries) = shortcut_fields(bindings);
+                group.append(&section);
+                let apply = gtk::Button::with_label("Save for Next Application Launch");
+                section.append(&apply);
+                let status = label("", "prefs-muted");
+                section.append(&status);
+                apply.connect_clicked(move |button| {
+                    let mut updated = std::collections::BTreeMap::new();
+                    for (key, description, entry) in &entries {
+                        let accelerator = match accelerator_list(&entry.text()) {
+                            Ok(keys) if keys.len() <= 1 => {
+                                keys.into_iter().next().unwrap_or_default()
+                            }
+                            _ => {
+                                status.set_text("Enter one valid shortcut per action.");
+                                return;
+                            }
+                        };
+                        updated.insert(
+                            key.clone(),
+                            crate::shortcut_portal::SavedShortcut {
+                                description: description.clone(),
+                                accelerator,
+                            },
+                        );
+                    }
+                    button.set_sensitive(false);
+                    let (button, status, id) = (button.downgrade(), status.downgrade(), id.clone());
+                    glib::spawn_future_local(async move {
+                        let result = crate::shortcut_portal::save_bindings(id, updated).await;
+                        if let Some(button) = button.upgrade() {
+                            button.set_sensitive(true);
+                        }
+                        if let Some(status) = status.upgrade() {
+                            status.set_text(&result.err().unwrap_or_else(|| {
+                                "Saved. Relaunch the application to apply your changes.".into()
+                            }));
+                        }
+                    });
+                });
             }
+            render_global_shortcuts(&saved, &parent);
         });
-    });
-    let window = window.clone();
-    page.connect_map(move |_| {
-        if let Some(window) = window.upgrade() {
-            render_global_shortcuts(&list, &window);
-        }
     });
 }
 
@@ -1026,6 +1148,18 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
         }
     });
     shortcut_section.append(&shortcuts);
-    global_shortcuts(&shortcut_section, &window);
+    let global = super::settings_navigation_button("Global Shortcuts");
+    let status = label("", "error");
+    shortcut_section.append(&global);
+    shortcut_section.append(&status);
+    global.connect_clicked(move |_| {
+        let status = status.downgrade();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(|| super::launch_command("global-shortcuts")).await;
+            if let (Ok(Err(error)), Some(status)) = (result, status.upgrade()) {
+                status.set_text(&error);
+            }
+        });
+    });
     stack
 }

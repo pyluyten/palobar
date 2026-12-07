@@ -38,6 +38,7 @@ use std::process::Command;
 const HELP: &str = "Usage: palobar <command>
 
 Commands
+  global-shortcuts       Manage global shortcuts
   run-command            Open the command launcher
   run                    Start the panel and desktop services
   toggle-dock            Toggle the standalone dock
@@ -156,6 +157,7 @@ fn main() -> ExitCode {
             style::install_panel,
             clipboard::toggle_first_monitor,
         ),
+        Some("global-shortcuts") => preferences::run_global_shortcuts(),
         Some("prefs") => preferences::run(),
         Some("lock") => lockscreen::run(),
         Some("request-lock") => lockscreen::request_lock(),
