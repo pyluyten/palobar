@@ -39,6 +39,7 @@ const HELP: &str = "Usage: palobar <command>
 
 Commands
   global-shortcuts       Manage global shortcuts
+  global-shortcuts-service  Start the Niri shortcut backend
   run-command            Open the command launcher
   run                    Start the panel and desktop services
   toggle-dock            Toggle the standalone dock
@@ -157,6 +158,7 @@ fn main() -> ExitCode {
             style::install_panel,
             clipboard::toggle_first_monitor,
         ),
+        Some(shortcut_portal::COMMAND) => shortcut_portal::run(),
         Some("global-shortcuts") => preferences::run_global_shortcuts(),
         Some("prefs") => preferences::run(),
         Some("lock") => lockscreen::run(),

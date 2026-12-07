@@ -2,6 +2,82 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
+const APP_ID: &str = "io.Palobar.ShortcutPortal";
+pub(crate) const COMMAND: &str = "global-shortcuts-service";
+
+pub(crate) fn launch() {
+    glib::spawn_future_local(async {
+        let result = gio::spawn_blocking(|| {
+            let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+            let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+            // Keep terminal interrupts sent to the panel out of the service.
+            launcher.set_child_setup(|| unsafe {
+                if libc::setsid() == -1 {
+                    libc::_exit(127);
+                }
+            });
+            launcher
+                .spawn(&[executable.as_os_str(), std::ffi::OsStr::new(COMMAND)])
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("[shortcut portal] Could not start backend: {error}"),
+            Err(_) => eprintln!("[shortcut portal] Backend launcher failed."),
+        }
+    });
+}
+
+pub(crate) fn run() -> glib::ExitCode {
+    if !matches!(
+        crate::compositor::detected_kind(),
+        Some(crate::compositor::Kind::Niri)
+    ) {
+        eprintln!("[shortcut portal] This backend requires Niri.");
+        return glib::ExitCode::FAILURE;
+    }
+    let app = gtk::Application::builder().application_id(APP_ID).build();
+    let hold = Rc::new(RefCell::new(None));
+    app.connect_startup({
+        let hold = hold.clone();
+        move |app| {
+            let Some(display) = gtk::gdk::Display::default() else {
+                eprintln!("[shortcut portal] No Wayland display available.");
+                return;
+            };
+            if let Err(error) = start(app) {
+                eprintln!("[shortcut portal] {error}");
+                return;
+            }
+            hold.replace(Some(app.hold()));
+            let weak = app.downgrade();
+            display.connect_closed(move |_, _| {
+                if let Some(app) = weak.upgrade() {
+                    app.quit();
+                }
+            });
+        }
+    });
+    app.connect_activate(|_| {});
+    let signals = [libc::SIGTERM, libc::SIGINT].map(|signal| {
+        let weak = app.downgrade();
+        glib::unix_signal_add_local(signal, move || {
+            if let Some(app) = weak.upgrade() {
+                app.quit();
+            }
+            glib::ControlFlow::Continue
+        })
+    });
+    let result = app.run_with_args::<&str>(&[]);
+    for signal in signals {
+        signal.remove();
+    }
+    hold.take();
+    result
+}
+
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.impl.portal.GlobalShortcuts";
 const SHELL: &str = "org.gnome.Shell";
@@ -302,7 +378,7 @@ async fn choose(
     result
 }
 
-pub(crate) fn start(app: &gtk::Application) -> Result<(), glib::Error> {
+fn start(app: &gtk::Application) -> Result<(), glib::Error> {
     let Some(bus) = app.dbus_connection() else {
         return Ok(());
     };

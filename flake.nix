@@ -21,7 +21,7 @@
 
     portalDescriptor = pkgs.writeTextDir "share/xdg-desktop-portal/portals/palobar.portal" ''
       [portal]
-      DBusName=io.Palobar.Panel
+      DBusName=io.Palobar.ShortcutPortal
       Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;
     '';
 

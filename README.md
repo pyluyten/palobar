@@ -171,7 +171,7 @@ See [TODO](TODO.md).
 
 This prototype asks for confirmation when an app registers shortcuts. Enter a GTK accelerator such as `<Super>a` next to the action you want and leave the other fields empty. Palobar saves choices per application and action and restores them when the application registers again. Open the Global Shortcuts window with `palobar global-shortcuts` or from Preferences → Keyboard → Shortcuts. Application requests use the same shortcut editor, focused on the requesting application. Saved Palobar edits apply when the application registers again.
 
-The Nix package ships the backend descriptor. Palobar exposes the backend under `io.Palobar.Panel` when you start `palobar run` under Niri.
+The Nix package ships the backend descriptor. Under Niri, `palobar run` starts the separate `palobar global-shortcuts-service` process, which owns `io.Palobar.ShortcutPortal` on the session bus. Restarting the panel leaves the backend and its existing shortcuts running. When upgrading from the descriptor that used `io.Palobar.Panel`, rebuild the NixOS configuration and log out and back in so the portal reads the new descriptor. If you restart the backend itself, applications may need to register again.
 
 For a flake-based NixOS configuration, import the module and enable Palobar:
 

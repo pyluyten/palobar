@@ -576,9 +576,7 @@ pub fn run() -> gtk::glib::ExitCode {
         crate::session_services::start(app);
         crate::polkit_agent::start(app);
         if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
-            if let Err(error) = crate::shortcut_portal::start(app) {
-                eprintln!("[shortcut portal] {error}");
-            }
+            crate::shortcut_portal::launch();
         }
         dock.watch_workspace_activity(app);
         let directory = gtk::glib::user_config_dir().join("palobar");
