@@ -21,6 +21,7 @@ mod quick_settings;
 mod run_command;
 mod screenshot;
 mod session_services;
+mod shortcut_portal;
 mod style;
 mod tray;
 mod wayland_workspaces;

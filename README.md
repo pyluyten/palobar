@@ -166,3 +166,38 @@ download the appimage and chmod +x then use appimage like this. Once tested, you
 # TODO
 
 See [TODO](TODO.md).
+
+### Experimental Global Shortcuts portal for Niri
+
+This prototype asks for confirmation when an app registers shortcuts. Enter a GTK accelerator such as `<Super>a` next to the action you want and leave the other fields empty. Palobar saves choices per application and action and restores them when the application registers again. View them in Preferences → Keyboard → Shortcuts. The prototype uses its own confirmation dialog, and the GNOME registry editor is still available separately.
+
+The Nix package ships the backend descriptor. Palobar exposes the backend under `io.Palobar.Panel` when you start `palobar run` under Niri.
+
+For a flake-based NixOS configuration, import the module and enable Palobar:
+
+```nix
+imports = [ inputs.palobar.nixosModules.default ];
+programs.palobar.enable = true;
+```
+
+This installs Palobar system-wide and enables its Global Shortcuts backend by default under Niri. For development, register the backend descriptor and use your local binary:
+
+```nix
+programs.palobar.enable = false;
+programs.palobar.portal.enable = true;
+```
+
+In this mode, the module adds only the descriptor to the portal registry. Start `./target/debug/palobar run` from the checkout. Use `programs.palobar.portal.enable = false;` if you want the system package with the existing portal selection.
+
+Apply the system configuration with `nixos-rebuild switch`. Keep your other portal preferences and backends. You can override the default backend selection in NixOS using `xdg.portal.config.niri."org.freedesktop.impl.portal.GlobalShortcuts"`.
+
+You can also add this key under `[preferred]` in `~/.config/xdg-desktop-portal/niri-portals.conf` (under `$XDG_CONFIG_HOME` if set):
+
+```ini
+[preferred]
+org.freedesktop.impl.portal.GlobalShortcuts=palobar
+```
+
+Keep the other entries in `[preferred]`. If creating the user file, start from the effective Niri portal preferences because only the first matching configuration file is read. A profile upgrade alone does not register the backend with the NixOS portal service.
+
+Log out and back into Niri, start `palobar run`, then open Chrome and configure a global extension shortcut at `chrome://extensions/shortcuts`.

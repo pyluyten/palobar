@@ -19,6 +19,12 @@
       cups
     ];
 
+    portalDescriptor = pkgs.writeTextDir "share/xdg-desktop-portal/portals/palobar.portal" ''
+      [portal]
+      DBusName=io.Palobar.Panel
+      Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;
+    '';
+
     palobar = pkgs.rustPlatform.buildRustPackage {
       pname = "palobar";
       version = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
@@ -49,6 +55,8 @@
       '';
 
       postInstall = ''
+        install -Dm644 "${portalDescriptor}/share/xdg-desktop-portal/portals/palobar.portal" \
+          "$out/share/xdg-desktop-portal/portals/palobar.portal"
         make -f "$NIX_BUILD_TOP/$sourceRoot/Makefile" install-desktop BINDIR="$out/bin" DATADIR="$out/share"
         install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/kdl.lang" "$out/share/palobar/language-specs/kdl.lang"
         install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/assets/palobar-prefs.png" "$out/share/icons/hicolor/128x128/apps/io.Astal.palobar-prefs.png"
@@ -79,6 +87,31 @@
     packages.${system} = {
       default = palobar;
       inherit palobar;
+    };
+
+    nixosModules.default = { config, lib, ... }: let
+      cfg = config.programs.palobar;
+    in {
+      options.programs.palobar = {
+        enable = lib.mkEnableOption "the Palobar system package";
+        portal.enable = lib.mkOption {
+          type = lib.types.bool;
+          default = cfg.enable;
+          defaultText = lib.literalExpression "config.programs.palobar.enable";
+          description = "Register the Palobar Global Shortcuts backend and select it by default under Niri.";
+        };
+      };
+
+      config = lib.mkMerge [
+        (lib.mkIf cfg.enable {
+          environment.systemPackages = [palobar];
+        })
+        (lib.mkIf cfg.portal.enable {
+          xdg.portal.enable = lib.mkDefault true;
+          xdg.portal.extraPortals = [portalDescriptor];
+          xdg.portal.config.niri."org.freedesktop.impl.portal.GlobalShortcuts" = lib.mkDefault ["palobar"];
+        })
+      ];
     };
 
     devShells.${system} = {

@@ -12,7 +12,7 @@ use gtk::{
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::time::Duration;
 
-pub const APP_ID: &str = "io.Astal.Palobar.RustBar";
+pub const APP_ID: &str = "io.Palobar.Panel";
 const PANEL_HEIGHT: i32 = 34;
 
 fn workspace_button(name: &str, active: bool, focused: bool, urgent: bool) -> Button {
@@ -575,6 +575,11 @@ pub fn run() -> gtk::glib::ExitCode {
         }
         crate::session_services::start(app);
         crate::polkit_agent::start(app);
+        if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
+            if let Err(error) = crate::shortcut_portal::start(app) {
+                eprintln!("[shortcut portal] {error}");
+            }
+        }
         dock.watch_workspace_activity(app);
         let directory = gtk::glib::user_config_dir().join("palobar");
         let file = gtk::gio::File::for_path(directory.join("config.json"));
