@@ -406,6 +406,30 @@ fn input_source(
     });
 }
 
+async fn shortcut_backend_status() -> String {
+    let unknown = "Could not check the Palobar shortcut service.";
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return unknown.into();
+    };
+    let reply = bus
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            Some(&(crate::shortcut_portal::APP_ID,).to_variant()),
+            Some(glib::VariantTy::new("(b)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await;
+    match reply.map(|reply| reply.child_get::<bool>(0)) {
+        Ok(true) => "The Palobar shortcut service is running.".into(),
+        Ok(false) => "The Palobar shortcut service is stopped.".into(),
+        Err(_) => unknown.into(),
+    }
+}
+
 async fn global_shortcuts_status() -> String {
     let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
         return "Could not connect to the session bus to check Global Shortcuts.".into();
@@ -423,13 +447,21 @@ async fn global_shortcuts_status() -> String {
         )
         .await;
     match result {
-        Ok(reply) if reply.child_get::<glib::Variant>(0).get::<u32>().is_some_and(|version| version > 0) => {
+        Ok(reply)
+            if reply
+                .child_get::<glib::Variant>(0)
+                .get::<u32>()
+                .is_some_and(|version| version > 0) =>
+        {
             "The Global Shortcuts portal is available.".into()
         }
-        Err(error) if error.matches(gio::DBusError::TimedOut) || error.matches(gio::IOErrorEnum::TimedOut) => {
+        Err(error)
+            if error.matches(gio::DBusError::TimedOut)
+                || error.matches(gio::IOErrorEnum::TimedOut) =>
+        {
             "The Global Shortcuts portal did not respond.".into()
         }
-        _ => "Global Shortcuts is unavailable. Check that xdg-desktop-portal-gnome is installed and configured for this Niri session.".into(),
+        _ => "The Global Shortcuts portal is unavailable.".into(),
     }
 }
 
@@ -784,10 +816,6 @@ fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
         }
     }
     let Some((registry, schema)) = shortcut_settings() else {
-        list.append(&label(
-            "Global Shortcuts editing requires the schemas from gnome-settings-daemon. Install the package and make sure its GSettings schemas are available to Palobar.",
-            "prefs-muted",
-        ));
         return;
     };
     let mut apps: Vec<_> = registry.strv("applications").into_iter().collect();
@@ -994,7 +1022,24 @@ fn shortcut_fields(
 }
 
 pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow) {
-    page.append(&desktop_services::status(page, global_shortcuts_status));
+    let service = group(page, "Service Status", None);
+    let status_row = row(&service, true);
+    let statuses = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let backend = desktop_services::status(page, shortcut_backend_status);
+    backend.remove_css_class("prefs-muted");
+    backend.add_css_class("prefs-row-title");
+    statuses.append(&backend);
+    statuses.append(&desktop_services::status(page, global_shortcuts_status));
+    status_row.append(&statuses);
+    super::configured_switch(
+        page,
+        "Start Palobar Shortcut Service Automatically",
+        crate::shortcut_portal::CONFIG_SECTION,
+    );
+    page.append(&label(
+        "Applies when Palobar starts on Niri. A running service stays active for the session.",
+        "prefs-muted",
+    ));
     let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.append(&list);
     let saved = list.downgrade();
@@ -1127,9 +1172,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
 
     let shortcut_section =
         super::settings_subpage(&stack, &home, "shortcuts", "Shortcuts", "Back to Keyboard");
-    let shortcuts = gtk::Button::with_label("Show Current Shortcuts");
-    shortcuts.add_css_class("prefs-btn");
-    shortcuts.set_halign(gtk::Align::Start);
+    let shortcuts = super::settings_navigation_button("Show Current Shortcuts");
     shortcuts.connect_clicked({
         let window = window.clone();
         move |_| {

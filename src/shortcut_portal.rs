@@ -2,12 +2,19 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-const APP_ID: &str = "io.Palobar.ShortcutPortal";
+pub(crate) const APP_ID: &str = "io.Palobar.ShortcutPortal";
+pub(crate) const CONFIG_SECTION: &str = "globalShortcuts";
 pub(crate) const COMMAND: &str = "global-shortcuts-service";
 
 pub(crate) fn launch() {
     glib::spawn_future_local(async {
         let result = gio::spawn_blocking(|| {
+            let file = gio::File::for_path(glib::user_config_dir().join("palobar/config.json"));
+            let (config, _) =
+                crate::config::read_config(&file).map_err(|error| error.to_string())?;
+            if config[CONFIG_SECTION]["enabled"].as_bool() == Some(false) {
+                return Ok(());
+            }
             let executable = std::env::current_exe().map_err(|error| error.to_string())?;
             let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
             // Keep terminal interrupts sent to the panel out of the service.

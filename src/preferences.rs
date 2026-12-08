@@ -171,18 +171,23 @@ fn settings_subpage(
 }
 
 fn management_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk::Box {
-    let (row, toggle) = multitask::panel_switch(title, true);
-    row.add_css_class("prefs-group");
-    page.append(&row);
-    let status = label("", "error");
-    status.set_visible(false);
-    page.append(&status);
+    let toggle = configured_switch(page, title, section);
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.append(&controls);
     toggle
         .bind_property("active", &controls, "sensitive")
         .sync_create()
         .build();
+    controls
+}
+
+fn configured_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk::Switch {
+    let (row, toggle) = multitask::panel_switch(title, true);
+    row.add_css_class("prefs-group");
+    page.append(&row);
+    let status = label("", "error");
+    status.set_visible(false);
+    page.append(&status);
     toggle.set_sensitive(false);
     let directory = glib::user_config_dir().join("palobar");
     let file = directory.join("config.json");
@@ -266,7 +271,7 @@ fn management_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk
             });
         }
     });
-    controls
+    toggle
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
