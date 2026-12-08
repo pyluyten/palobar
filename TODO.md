@@ -79,17 +79,16 @@ More settings from "tweaks"
 
 ## Meta
 
-- [x] Change tech if too heavy or uneasy
-  gjs/astal was fine for dev & usage (slighly high ram), but
-  dependency is not suitable.
-  rewrote to pure rust gtk.
-
 - [ ] Be easy to install
-  appimage proved feasible to solve the issue when ags/astal are not available.
-  more testing need but "easy to install" may be solved
 
 - [ ] Later - Plugins
-  would be nice to be able to activate or not some applets
-  drop some custom css
+    -  [ ] would be nice to be able to activate or not some applets
+        + [x] enable/disable QS, panel applets
+        + [ ] waybar scripts
+    -  [ ] drop some custom css
+        + [x] css principle
+        + [ ] rationalize css to make it easier 
+
+- [x] Rewrite from gjs astal
 
 

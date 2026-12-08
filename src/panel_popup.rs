@@ -4,8 +4,8 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-const CONTROL_PATH: &str = "/io/Astal/Palobar/Control";
-const CONTROL_INTERFACE: &str = "io.Astal.Palobar.Control";
+const CONTROL_PATH: &str = "/io/Palobar/Control";
+const CONTROL_INTERFACE: &str = "io.Palobar.Control";
 
 pub(crate) fn register_state(
     app: &gtk::Application,
@@ -15,7 +15,7 @@ pub(crate) fn register_state(
         return;
     };
     let result = gio::DBusNodeInfo::for_xml(
-        r#"<node><interface name="io.Astal.Palobar.Control">
+        r#"<node><interface name="io.Palobar.Control">
             <method name="GetState"><arg type="s" direction="out"/><arg type="u" direction="out"/></method>
             <method name="GetNotificationState"><arg type="b" direction="out"/><arg type="b" direction="out"/></method>
             <method name="SetNotificationsEnabled"><arg type="b" direction="in"/><arg type="b" direction="out"/></method>
@@ -56,7 +56,7 @@ pub(crate) fn register_state(
                         let Some(enabled) = parameters.get::<(bool,)>().map(|(enabled,)| enabled)
                         else {
                             call.return_dbus_error(
-                                "io.Astal.Palobar.Control.InvalidArguments",
+                                "io.Palobar.Control.InvalidArguments",
                                 "Expected one boolean argument",
                             );
                             return;
@@ -70,14 +70,14 @@ pub(crate) fn register_state(
                             match result {
                                 Ok(()) => call.return_value(Some(&(enabled,).to_variant())),
                                 Err(error) => call.return_dbus_error(
-                                    "io.Astal.Palobar.Control.NotificationError",
+                                    "io.Palobar.Control.NotificationError",
                                     &error,
                                 ),
                             }
                         });
                     }
                     _ => call.return_dbus_error(
-                        "io.Astal.Palobar.Control.UnknownMethod",
+                        "io.Palobar.Control.UnknownMethod",
                         "Unknown control method",
                     ),
                 }

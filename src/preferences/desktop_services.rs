@@ -774,8 +774,8 @@ async fn palobar_notification_state() -> Result<(bool, bool), String> {
     let reply = connection
         .call_future(
             Some(crate::bar::APP_ID),
-            "/io/Astal/Palobar/Control",
-            "io.Astal.Palobar.Control",
+            "/io/Palobar/Control",
+            "io.Palobar.Control",
             "GetNotificationState",
             None,
             Some(glib::VariantTy::new("(bb)").unwrap()),
@@ -796,8 +796,8 @@ async fn set_palobar_notifications(enabled: bool) -> Result<(), String> {
     let reply = connection
         .call_future(
             Some(crate::bar::APP_ID),
-            "/io/Astal/Palobar/Control",
-            "io.Astal.Palobar.Control",
+            "/io/Palobar/Control",
+            "io.Palobar.Control",
             "SetNotificationsEnabled",
             Some(&(enabled,).to_variant()),
             Some(glib::VariantTy::new("(b)").unwrap()),

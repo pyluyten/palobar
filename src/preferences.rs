@@ -5,7 +5,7 @@ mod bluetooth;
 #[path = "preferences/desktop_services.rs"]
 mod desktop_services;
 #[path = "preferences/keyboard.rs"]
-mod keyboard;
+pub(crate) mod keyboard;
 #[path = "preferences/mouse.rs"]
 mod mouse;
 #[path = "preferences/multitask.rs"]
@@ -119,13 +119,7 @@ fn drawing(output: &Output) -> gtk::DrawingArea {
     area
 }
 
-fn settings_subpage(
-    stack: &gtk::Stack,
-    home: &gtk::Box,
-    id: &'static str,
-    title: &str,
-    back_label: &str,
-) -> gtk::Box {
+fn settings_navigation_button(title: &str) -> gtk::Button {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let name = label(title, "prefs-row-title");
     name.set_hexpand(true);
@@ -135,6 +129,17 @@ fn settings_subpage(
     for class in ["flat", "prefs-group", "prefs-row", "last"] {
         button.add_css_class(class);
     }
+    button
+}
+
+fn settings_subpage(
+    stack: &gtk::Stack,
+    home: &gtk::Box,
+    id: &'static str,
+    title: &str,
+    back_label: &str,
+) -> gtk::Box {
+    let button = settings_navigation_button(title);
     let weak = stack.downgrade();
     button.connect_clicked(move |_| {
         if let Some(stack) = weak.upgrade() {
@@ -166,18 +171,23 @@ fn settings_subpage(
 }
 
 fn management_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk::Box {
-    let (row, toggle) = multitask::panel_switch(title, true);
-    row.add_css_class("prefs-group");
-    page.append(&row);
-    let status = label("", "error");
-    status.set_visible(false);
-    page.append(&status);
+    let toggle = configured_switch(page, title, section);
     let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.append(&controls);
     toggle
         .bind_property("active", &controls, "sensitive")
         .sync_create()
         .build();
+    controls
+}
+
+fn configured_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk::Switch {
+    let (row, toggle) = multitask::panel_switch(title, true);
+    row.add_css_class("prefs-group");
+    page.append(&row);
+    let status = label("", "error");
+    status.set_visible(false);
+    page.append(&status);
     toggle.set_sensitive(false);
     let directory = glib::user_config_dir().join("palobar");
     let file = directory.join("config.json");
@@ -261,7 +271,7 @@ fn management_switch(page: &gtk::Box, title: &str, section: &'static str) -> gtk
             });
         }
     });
-    controls
+    toggle
 }
 
 fn label(text: &str, class: &str) -> gtk::Label {
@@ -957,7 +967,7 @@ fn build(app: &gtk::Application) {
         .title("Palobar Settings")
         .default_width(740)
         .default_height(540)
-        .icon_name("io.Astal.palobar-prefs")
+        .icon_name("io.Palobar.Preferences")
         .build();
     window.add_css_class("prefs-window");
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1134,7 +1144,7 @@ fn follow_color_scheme(app: &gtk::Application) {
 
 pub fn run() -> glib::ExitCode {
     let app = gtk::Application::builder()
-        .application_id("io.Astal.Palobar.RustPreferences")
+        .application_id("io.Palobar.Preferences")
         .build();
     app.connect_startup(|app| {
         follow_color_scheme(app);
@@ -1150,10 +1160,48 @@ pub fn run() -> glib::ExitCode {
     app.run_with_args::<&str>(&[])
 }
 
+pub fn run_global_shortcuts() -> glib::ExitCode {
+    let app = gtk::Application::builder()
+        .application_id("io.Palobar.GlobalShortcuts")
+        .build();
+    app.connect_startup(follow_color_scheme);
+    app.connect_activate(|app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+            return;
+        }
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title("Global Shortcuts")
+            .default_width(760)
+            .default_height(520)
+            .build();
+        crate::style::install(
+            &gtk::prelude::WidgetExt::display(&window),
+            "preferences.css",
+            include_str!("css/preferences.css"),
+        );
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        page.add_css_class("prefs-page-body");
+        keyboard::global_shortcuts(&page);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&page)
+            .build();
+        window.set_child(Some(&scroll));
+        window.present();
+    });
+    app.run_with_args::<&str>(&[])
+}
+
 pub fn launch() -> Result<(), String> {
+    launch_command("prefs")
+}
+
+fn launch_command(command: &str) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     gio::Subprocess::newv(
-        &[executable.as_os_str(), OsStr::new("prefs")],
+        &[executable.as_os_str(), OsStr::new(command)],
         gio::SubprocessFlags::NONE,
     )
     .map(drop)

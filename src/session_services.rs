@@ -352,18 +352,18 @@ fn start_services(app: &gtk::Application) -> Result<(), Box<dyn std::error::Erro
     services.refresh();
     let registration = app.dbus_connection().and_then(|connection| {
         let result = gio::DBusNodeInfo::for_xml(
-            r#"<node><interface name="io.Astal.Palobar.Session">
+            r#"<node><interface name="io.Palobar.Session">
                 <method name="GetCaffeine"><arg type="b" direction="out"/></method>
                 <method name="ToggleCaffeine"><arg type="b" direction="out"/></method>
             </interface></node>"#,
         )
         .and_then(|node| {
             let interface = node
-                .lookup_interface("io.Astal.Palobar.Session")
+                .lookup_interface("io.Palobar.Session")
                 .expect("session interface");
             let services = Rc::downgrade(&services);
             connection
-                .register_object("/io/Astal/Palobar/Session", &interface)
+                .register_object("/io/Palobar/Session", &interface)
                 .method_call(move |_, _, _, _, method, _, call| {
                     let Some(services) = services.upgrade() else {
                         return;
@@ -384,7 +384,7 @@ fn start_services(app: &gtk::Application) -> Result<(), Box<dyn std::error::Erro
                                 call.return_value(Some(&(enabled,).to_variant()));
                             }
                             Err(error) => call.return_dbus_error(
-                                "io.Astal.Palobar.Session.ConfigError",
+                                "io.Palobar.Session.ConfigError",
                                 &error.to_string(),
                             ),
                         }

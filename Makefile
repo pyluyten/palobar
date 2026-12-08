@@ -4,16 +4,19 @@ DESTDIR ?=
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share
 APPLICATIONSDIR ?= $(DATADIR)/applications
+DBUSSERVICESDIR ?= $(DATADIR)/dbus-1/services
+PORTALSDIR ?= $(DATADIR)/xdg-desktop-portal/portals
 ICONDIR ?= $(DATADIR)/icons/hicolor/128x128/apps
 LANGUAGEDIR ?= $(DATADIR)/palobar/language-specs
 PAMDIR ?= /etc/pam.d
 PAM_FLAVOR ?= auto
 PALOBAR_BIN = target/release/palobar
-PREFS_DESKTOP = io.Astal.Palobar.RustPreferences.desktop
+PREFS_DESKTOP = io.Palobar.Preferences.desktop
+SHORTCUT_PORTAL = io.Palobar.ShortcutPortal
 
 .DEFAULT_GOAL := help
 
-.PHONY: all help build install install-desktop install-pam uninstall-pam uninstall clean
+.PHONY: all help build install install-desktop install-portal install-pam uninstall-pam uninstall clean
 
 all: build
 
@@ -36,14 +39,24 @@ install:
 	test -x "$(PALOBAR_BIN)" || { echo "Run 'make build' first." >&2; exit 1; }
 	install -Dm755 "$(PALOBAR_BIN)" "$(DESTDIR)$(BINDIR)/palobar"
 	install -Dm644 kdl.lang "$(DESTDIR)$(LANGUAGEDIR)/kdl.lang"
-	install -Dm644 assets/palobar-prefs.png "$(DESTDIR)$(ICONDIR)/io.Astal.palobar-prefs.png"
+	install -Dm644 assets/palobar-prefs.png "$(DESTDIR)$(ICONDIR)/io.Palobar.Preferences.png"
 	$(MAKE) install-desktop
+	$(MAKE) install-portal
 
 install-desktop:
 	install -d "$(DESTDIR)$(APPLICATIONSDIR)"
 	printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Palobar Preferences' \
-		'Exec="$(BINDIR)/palobar" prefs' 'Icon=io.Astal.palobar-prefs' \
+		'Exec="$(BINDIR)/palobar" prefs' 'Icon=io.Palobar.Preferences' \
 		'Categories=Settings;' > "$(DESTDIR)$(APPLICATIONSDIR)/$(PREFS_DESKTOP)"
+
+install-portal:
+	install -d "$(DESTDIR)$(DBUSSERVICESDIR)" "$(DESTDIR)$(PORTALSDIR)"
+	printf '%s\n' '[D-BUS Service]' 'Name=$(SHORTCUT_PORTAL)' \
+		'Exec="$(BINDIR)/palobar" global-shortcuts-service' \
+		> "$(DESTDIR)$(DBUSSERVICESDIR)/$(SHORTCUT_PORTAL).service"
+	printf '%s\n' '[portal]' 'DBusName=$(SHORTCUT_PORTAL)' \
+		'Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;' \
+		> "$(DESTDIR)$(PORTALSDIR)/palobar.portal"
 
 install-pam:
 	@set -eu; \
@@ -84,8 +97,10 @@ uninstall-pam:
 uninstall:
 	rm -f "$(DESTDIR)$(BINDIR)/palobar"
 	rm -f "$(DESTDIR)$(LANGUAGEDIR)/kdl.lang"
-	rm -f "$(DESTDIR)$(ICONDIR)/io.Astal.palobar-prefs.png"
+	rm -f "$(DESTDIR)$(ICONDIR)/io.Palobar.Preferences.png"
 	rm -f "$(DESTDIR)$(APPLICATIONSDIR)/$(PREFS_DESKTOP)"
+	rm -f "$(DESTDIR)$(DBUSSERVICESDIR)/$(SHORTCUT_PORTAL).service"
+	rm -f "$(DESTDIR)$(PORTALSDIR)/palobar.portal"
 
 clean:
 	$(CARGO) clean

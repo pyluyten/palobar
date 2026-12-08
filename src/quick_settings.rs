@@ -1108,8 +1108,8 @@ async fn session_caffeine(toggle: bool) -> Option<bool> {
     let reply = bus
         .call_future(
             Some(crate::bar::APP_ID),
-            "/io/Astal/Palobar/Session",
-            "io.Astal.Palobar.Session",
+            "/io/Palobar/Session",
+            "io.Palobar.Session",
             if toggle {
                 "ToggleCaffeine"
             } else {

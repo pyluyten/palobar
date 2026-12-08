@@ -6,8 +6,6 @@
   outputs = {nixpkgs, ...}: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    gnomeSettings = pkgs.gnome-settings-daemon;
-    shortcutSchemas = "${gnomeSettings.gsettings-schemas or (pkgs.lib.getLib gnomeSettings)}/share/gsettings-schemas/${gnomeSettings.name}";
     runtimeTools = with pkgs; [
       niri
       networkmanager
@@ -18,6 +16,12 @@
       cliphist
       cups
     ];
+
+    portalDescriptor = pkgs.writeTextDir "share/xdg-desktop-portal/portals/palobar.portal" ''
+      [portal]
+      DBusName=io.Palobar.ShortcutPortal
+      Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;
+    '';
 
     palobar = pkgs.rustPlatform.buildRustPackage {
       pname = "palobar";
@@ -41,7 +45,6 @@
 
       preFixup = ''
         gappsWrapperArgs+=(
-          --prefix XDG_DATA_DIRS : "${shortcutSchemas}"
           --set PALOBAR_GTKSOURCE_LANGUAGE_DIR "$out/share/palobar/language-specs"
           --suffix PATH : "${pkgs.lib.makeBinPath runtimeTools}"
           --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam pkgs.polkit]}"
@@ -49,9 +52,11 @@
       '';
 
       postInstall = ''
+        install -Dm644 "${portalDescriptor}/share/xdg-desktop-portal/portals/palobar.portal" \
+          "$out/share/xdg-desktop-portal/portals/palobar.portal"
         make -f "$NIX_BUILD_TOP/$sourceRoot/Makefile" install-desktop BINDIR="$out/bin" DATADIR="$out/share"
         install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/kdl.lang" "$out/share/palobar/language-specs/kdl.lang"
-        install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/assets/palobar-prefs.png" "$out/share/icons/hicolor/128x128/apps/io.Astal.palobar-prefs.png"
+        install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/assets/palobar-prefs.png" "$out/share/icons/hicolor/128x128/apps/io.Palobar.Preferences.png"
       '';
 
       meta.mainProgram = "palobar";
@@ -79,6 +84,31 @@
     packages.${system} = {
       default = palobar;
       inherit palobar;
+    };
+
+    nixosModules.default = { config, lib, ... }: let
+      cfg = config.programs.palobar;
+    in {
+      options.programs.palobar = {
+        enable = lib.mkEnableOption "the Palobar system package";
+        portal.enable = lib.mkOption {
+          type = lib.types.bool;
+          default = cfg.enable;
+          defaultText = lib.literalExpression "config.programs.palobar.enable";
+          description = "Register the Palobar Global Shortcuts backend and select it by default under Niri.";
+        };
+      };
+
+      config = lib.mkMerge [
+        (lib.mkIf cfg.enable {
+          environment.systemPackages = [palobar];
+        })
+        (lib.mkIf cfg.portal.enable {
+          xdg.portal.enable = lib.mkDefault true;
+          xdg.portal.extraPortals = [portalDescriptor];
+          xdg.portal.config.niri."org.freedesktop.impl.portal.GlobalShortcuts" = lib.mkDefault ["palobar"];
+        })
+      ];
     };
 
     devShells.${system} = {

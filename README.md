@@ -1,4 +1,6 @@
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
+**convenience shell**
+
+ealobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent to avoid need to install many gnome components. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
 
 ![bar](screenshot/top-bar.png)
 
@@ -107,6 +109,20 @@ If you click on the workspaces button in the top bar, niri might move the cursor
 under nixos (or just using nix), simply use `nix build`, `nix install` to make all components available.
 then see "components"
 
+it is also possible to install system wide
+
+```nix
+imports = [ inputs.palobar.nixosModules.default ];
+programs.palobar.enable = true;
+```
+or alternatively only manage the global shortcuts system wide but it is probably only useful for me ! :) 
+
+
+```nix
+programs.palobar.enable = false;
+programs.palobar.portal.enable = true;
+```
+
 ## other
 
 (PREFIX is optional)
@@ -122,7 +138,7 @@ and eventually install-pam
 make install-pam
 ```
 
-*Creates `/etc/pam.d/palobar` if it does not exist.*
+*Creates `/etc/pam.d/palobar` if it does not exist* to allow lock screen. Not needed if you prefer another lockscreen.
 
 then see "components"
 
@@ -136,7 +152,7 @@ dependencies for main distrib
 
 ## components
 
-The start point is to spawn `palobar run` and include it at wm startup. It will display the panel, and offer the various services provided these are enabled.
+The start point is to spawn `palobar run` and include it at wm startup. It will display the panel if enabled, and offer the various services whenever activated.
 
 Almost everything may be run from the panel, however it is possible to directly invoke some component
 
@@ -147,21 +163,27 @@ Almost everything may be run from the panel, however it is possible to directly 
 
 Run `palobar` without arg to view all options.
 
-### Convenience appimage
 
-<details>
-<summary>FIXME, not active since rust port</summary>
+### Global Shortcuts portal for Niri
 
-an appimage is provided in git releases. Main point is you may use palobar without having to install astal which may be difficult to find.You may also build an appimage yourself reading instructions in packaging.
+If you enable it, it is no more needed to have gnome-control-center / gnome-settings-daemon to use global shortcuts under niri. Starting palobar will start the `global-shortcuts-service` process.
 
-download the appimage and chmod +x then use appimage like this. Once tested, you may add shortcuts to niri config file.
+You need to precise in your niri-portals.conf to use it in `~/.config/xdg-desktop-portal/niri-portals.conf` (under `$XDG_CONFIG_HOME` if set):
 
-`./<appimage>` to start the bar
-`./<appimage>` ctl version to check the version or other ctl commands like listed in components
-`./<appimage>` run-commands
-`./<appimage>` prefs
+```ini
+[preferred]
+org.freedesktop.impl.portal.GlobalShortcuts=palobar
+```
 
-</details>
+nixos might customize portal like this : 
+
+```nix
+imports = [ inputs.palobar.nixosModules.default ];
+programs.palobar.enable = true;
+```
+
+This installs Palobar system-wide and enables its Global Shortcuts backend by default under Niri. 
+
 
 # TODO
 

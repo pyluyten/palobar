@@ -21,6 +21,7 @@ mod quick_settings;
 mod run_command;
 mod screenshot;
 mod session_services;
+mod shortcut_portal;
 mod style;
 mod tray;
 mod wayland_workspaces;
@@ -37,6 +38,8 @@ use std::process::Command;
 const HELP: &str = "Usage: palobar <command>
 
 Commands
+  global-shortcuts       Manage global shortcuts
+  global-shortcuts-service  Start the Niri shortcut backend
   run-command            Open the command launcher
   run                    Start the panel and desktop services
   toggle-dock            Toggle the standalone dock
@@ -139,22 +142,24 @@ fn main() -> ExitCode {
         Some("toggle-dock") => dock::run(),
         Some(quick_settings::ACTION) => toggle_popup(
             quick_settings::ACTION,
-            "io.Astal.Palobar.RustQuickSettings",
+            "io.Palobar.QuickSettings",
             style::install_panel,
             quick_settings::toggle_first_monitor,
         ),
         Some(calendar::ACTION) => toggle_popup(
             calendar::ACTION,
-            "io.Astal.Palobar.RustCalendar",
+            "io.Palobar.Calendar",
             style::install_panel,
             calendar::toggle_first_monitor,
         ),
         Some(clipboard::ACTION) => toggle_popup(
             clipboard::ACTION,
-            "io.Astal.Palobar.RustClipboard",
+            "io.Palobar.Clipboard",
             style::install_panel,
             clipboard::toggle_first_monitor,
         ),
+        Some(shortcut_portal::COMMAND) => shortcut_portal::run(),
+        Some("global-shortcuts") => preferences::run_global_shortcuts(),
         Some("prefs") => preferences::run(),
         Some("lock") => lockscreen::run(),
         Some("request-lock") => lockscreen::request_lock(),

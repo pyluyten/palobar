@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 const AUTHORITY_BUS_NAME: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
-const AGENT_PATH: &str = "/io/Astal/Palobar/AuthenticationAgent";
+const AGENT_PATH: &str = "/io/Palobar/AuthenticationAgent";
 const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 const XML: &str = r#"<node><interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">
 <method name="BeginAuthentication">
@@ -460,8 +460,8 @@ async fn register(app: &gtk::Application) -> Result<Registration, String> {
     })
 }
 
-pub(crate) const CONTROL: &str = "io.Astal.Palobar.Polkit";
-pub(crate) const CONTROL_PATH: &str = "/io/Astal/Palobar/Polkit";
+pub(crate) const CONTROL: &str = "io.Palobar.Polkit";
+pub(crate) const CONTROL_PATH: &str = "/io/Palobar/Polkit";
 
 #[derive(Default)]
 struct State {
@@ -518,7 +518,7 @@ pub(crate) fn start(app: &gtk::Application) {
 fn start_control(app: &gtk::Application) -> Result<(), String> {
     let connection = app.dbus_connection().ok_or("Session bus unavailable.")?;
     let node = gio::DBusNodeInfo::for_xml(
-        r#"<node><interface name="io.Astal.Palobar.Polkit">
+        r#"<node><interface name="io.Palobar.Polkit">
             <method name="GetState">
                 <arg type="b" direction="out"/><arg type="b" direction="out"/><arg type="s" direction="out"/>
             </method>
@@ -543,7 +543,7 @@ fn start_control(app: &gtk::Application) -> Result<(), String> {
                     return;
                 }
                 let Some(app) = app.upgrade().filter(|_| !state.busy.replace(true)) else {
-                    call.return_dbus_error("io.Astal.Palobar.Polkit.Busy", "The agent is busy.");
+                    call.return_dbus_error("io.Palobar.Polkit.Busy", "The agent is busy.");
                     return;
                 };
                 let enabled: bool = parameters.child_get(0);
@@ -572,7 +572,7 @@ fn start_control(app: &gtk::Application) -> Result<(), String> {
                         }
                         Err(error) => {
                             state.error.replace(error.clone());
-                            call.return_dbus_error("io.Astal.Palobar.Polkit.Failed", &error);
+                            call.return_dbus_error("io.Palobar.Polkit.Failed", &error);
                         }
                     }
                 });
