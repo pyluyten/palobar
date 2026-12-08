@@ -1,4 +1,6 @@
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
+**convenience shell**
+
+ealobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent to avoid need to install many gnome components. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
 
 ![bar](screenshot/top-bar.png)
 
@@ -107,6 +109,20 @@ If you click on the workspaces button in the top bar, niri might move the cursor
 under nixos (or just using nix), simply use `nix build`, `nix install` to make all components available.
 then see "components"
 
+it is also possible to install system wide
+
+```nix
+imports = [ inputs.palobar.nixosModules.default ];
+programs.palobar.enable = true;
+```
+or alternatively only manage the global shortcuts system wide but it is probably only useful for me ! :) 
+
+
+```nix
+programs.palobar.enable = false;
+programs.palobar.portal.enable = true;
+```
+
 ## other
 
 (PREFIX is optional)
@@ -122,7 +138,7 @@ and eventually install-pam
 make install-pam
 ```
 
-*Creates `/etc/pam.d/palobar` if it does not exist.*
+*Creates `/etc/pam.d/palobar` if it does not exist* to allow lock screen. Not needed if you prefer another lockscreen.
 
 then see "components"
 
@@ -136,7 +152,7 @@ dependencies for main distrib
 
 ## components
 
-The start point is to spawn `palobar run` and include it at wm startup. It will display the panel, and offer the various services provided these are enabled.
+The start point is to spawn `palobar run` and include it at wm startup. It will display the panel if enabled, and offer the various services whenever activated.
 
 Almost everything may be run from the panel, however it is possible to directly invoke some component
 
@@ -147,41 +163,28 @@ Almost everything may be run from the panel, however it is possible to directly 
 
 Run `palobar` without arg to view all options.
 
-# TODO
 
-See [TODO](TODO.md).
+### Global Shortcuts portal for Niri
 
-### Experimental Global Shortcuts portal for Niri
+If you enable it, it is no more needed to have gnome-control-center / gnome-settings-daemon to use global shortcuts under niri. Starting palobar will start the `global-shortcuts-service` process.
 
-This prototype asks for confirmation when an app registers shortcuts. Enter a GTK accelerator such as `<Super>a` next to the action you want and leave the other fields empty. Palobar saves choices per application and action and restores them when the application registers again. Open the Global Shortcuts window with `palobar global-shortcuts` or from Preferences → Keyboard → Shortcuts. Application requests use the same shortcut editor, focused on the requesting application. Saved Palobar edits apply when the application registers again.
-
-The Nix package ships the backend descriptor. Under Niri, `palobar run` starts the separate `palobar global-shortcuts-service` process, which owns `io.Palobar.ShortcutPortal` on the session bus. Restarting the panel leaves the backend and its existing shortcuts running. When upgrading from the descriptor that used `io.Palobar.Panel`, rebuild the NixOS configuration and log out and back in so the portal reads the new descriptor. If you restart the backend itself, applications may need to register again.
-
-For a flake-based NixOS configuration, import the module and enable Palobar:
-
-```nix
-imports = [ inputs.palobar.nixosModules.default ];
-programs.palobar.enable = true;
-```
-
-This installs Palobar system-wide and enables its Global Shortcuts backend by default under Niri. For development, register the backend descriptor and use your local binary:
-
-```nix
-programs.palobar.enable = false;
-programs.palobar.portal.enable = true;
-```
-
-In this mode, the module adds only the descriptor to the portal registry. Start `./target/debug/palobar run` from the checkout. Use `programs.palobar.portal.enable = false;` if you want the system package with the existing portal selection.
-
-Apply the system configuration with `nixos-rebuild switch`. Keep your other portal preferences and backends. You can override the default backend selection in NixOS using `xdg.portal.config.niri."org.freedesktop.impl.portal.GlobalShortcuts"`.
-
-You can also add this key under `[preferred]` in `~/.config/xdg-desktop-portal/niri-portals.conf` (under `$XDG_CONFIG_HOME` if set):
+You need to precise in your niri-portals.conf to use it in `~/.config/xdg-desktop-portal/niri-portals.conf` (under `$XDG_CONFIG_HOME` if set):
 
 ```ini
 [preferred]
 org.freedesktop.impl.portal.GlobalShortcuts=palobar
 ```
 
-Keep the other entries in `[preferred]`. If creating the user file, start from the effective Niri portal preferences because only the first matching configuration file is read. A profile upgrade alone does not register the backend with the NixOS portal service.
+nixos might customize portal like this : 
 
-Log out and back into Niri, start `palobar run`, then open Chrome and configure a global extension shortcut at `chrome://extensions/shortcuts`.
+```nix
+imports = [ inputs.palobar.nixosModules.default ];
+programs.palobar.enable = true;
+```
+
+This installs Palobar system-wide and enables its Global Shortcuts backend by default under Niri. 
+
+
+# TODO
+
+See [TODO](TODO.md).

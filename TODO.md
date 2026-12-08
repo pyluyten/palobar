@@ -82,7 +82,13 @@ More settings from "tweaks"
 - [ ] Be easy to install
 
 - [ ] Later - Plugins
-  would be nice to be able to activate or not some applets
-  drop some custom css
+    -  [ ] would be nice to be able to activate or not some applets
+        + [x] enable/disable QS, panel applets
+        + [ ] waybar scripts
+    -  [ ] drop some custom css
+        + [x] css principle
+        + [ ] rationalize css to make it easier 
+
+- [x] Rewrite from gjs astal
 
 
