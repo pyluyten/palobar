@@ -147,22 +147,6 @@ Almost everything may be run from the panel, however it is possible to directly 
 
 Run `palobar` without arg to view all options.
 
-### Convenience appimage
-
-<details>
-<summary>FIXME, not active since rust port</summary>
-
-an appimage is provided in git releases. Main point is you may use palobar without having to install astal which may be difficult to find.You may also build an appimage yourself reading instructions in packaging.
-
-download the appimage and chmod +x then use appimage like this. Once tested, you may add shortcuts to niri config file.
-
-`./<appimage>` to start the bar
-`./<appimage>` ctl version to check the version or other ctl commands like listed in components
-`./<appimage>` run-commands
-`./<appimage>` prefs
-
-</details>
-
 # TODO
 
 See [TODO](TODO.md).

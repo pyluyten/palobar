@@ -734,7 +734,7 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
         }
     }
     let app = gtk::Application::builder()
-        .application_id("io.Astal.Palobar.RustWorkspaces")
+        .application_id("io.Palobar.Workspaces")
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     app.connect_startup(|_| {

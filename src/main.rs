@@ -142,19 +142,19 @@ fn main() -> ExitCode {
         Some("toggle-dock") => dock::run(),
         Some(quick_settings::ACTION) => toggle_popup(
             quick_settings::ACTION,
-            "io.Astal.Palobar.RustQuickSettings",
+            "io.Palobar.QuickSettings",
             style::install_panel,
             quick_settings::toggle_first_monitor,
         ),
         Some(calendar::ACTION) => toggle_popup(
             calendar::ACTION,
-            "io.Astal.Palobar.RustCalendar",
+            "io.Palobar.Calendar",
             style::install_panel,
             calendar::toggle_first_monitor,
         ),
         Some(clipboard::ACTION) => toggle_popup(
             clipboard::ACTION,
-            "io.Astal.Palobar.RustClipboard",
+            "io.Palobar.Clipboard",
             style::install_panel,
             clipboard::toggle_first_monitor,
         ),

@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
-const APP_ID: &str = "io.Astal.Palobar.RunCommandRust";
+const APP_ID: &str = "io.Palobar.RunCommand";
 
 fn spawn_command(command_text: String, in_terminal: bool) {
     let terminal = if in_terminal { find_terminal() } else { None };

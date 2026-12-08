@@ -967,7 +967,7 @@ fn build(app: &gtk::Application) {
         .title("Palobar Settings")
         .default_width(740)
         .default_height(540)
-        .icon_name("io.Astal.palobar-prefs")
+        .icon_name("io.Palobar.Preferences")
         .build();
     window.add_css_class("prefs-window");
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -1144,7 +1144,7 @@ fn follow_color_scheme(app: &gtk::Application) {
 
 pub fn run() -> glib::ExitCode {
     let app = gtk::Application::builder()
-        .application_id("io.Astal.Palobar.RustPreferences")
+        .application_id("io.Palobar.Preferences")
         .build();
     app.connect_startup(|app| {
         follow_color_scheme(app);

@@ -10,7 +10,7 @@ use std::time::Duration;
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
-const AGENT_PATH: &str = "/io/Astal/Palobar/BluetoothAgent";
+const AGENT_PATH: &str = "/io/Palobar/BluetoothAgent";
 const AGENT_IFACE: &str = "org.bluez.Agent1";
 const AGENT_XML: &str = r#"<node><interface name="org.bluez.Agent1">
     <method name="Release"/>

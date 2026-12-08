@@ -13,8 +13,8 @@ use std::time::Duration;
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
-const PRIVATE: &str = "io.Astal.Palobar.Notifications";
-const PRIVATE_PATH: &str = "/io/Astal/Palobar/Notifications";
+const PRIVATE: &str = "io.Palobar.Notifications";
+const PRIVATE_PATH: &str = "/io/Palobar/Notifications";
 const HISTORY_LIMIT: usize = 500;
 const DISMISSED: u32 = 2;
 const CLOSED: u32 = 3;
@@ -37,7 +37,7 @@ const INTERFACES: &str = r#"<node>
  </method>
  <signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
 </interface>
-<interface name="io.Astal.Palobar.Notifications">
+<interface name="io.Palobar.Notifications">
  <method name="Snapshot"><arg type="s" direction="out"/></method>
  <method name="GetUnread"><arg type="u" direction="out"/></method>
  <method name="GetDnd"><arg type="b" direction="out"/></method>

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 const ACTION: &str = "launcher-command";
 const OVERVIEW_CLASS: &str = "overview-launcher";
-const APP_ID: &str = "io.Astal.Palobar.RustLauncher";
+const APP_ID: &str = "io.Palobar.Launcher";
 
 thread_local! {
     static FOCUSED_REQUEST_PENDING: Cell<bool> = const { Cell::new(false) };

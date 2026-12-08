@@ -520,7 +520,7 @@ fn update_favorite(dock: &DockRef, id: &str, add: bool) -> bool {
     }
 }
 
-const APP_ID: &str = "io.Astal.Palobar.RustDock";
+const APP_ID: &str = "io.Palobar.Dock";
 const ACTION: &str = "toggle-dock";
 const WINDOW_CLASS: &str = "standalone-dock";
 pub(crate) const ALWAYS_VISIBLE_KEY: &str = "dockAlwaysVisible";
@@ -687,7 +687,7 @@ impl Controller {
                                     if let Some(bus) = app.dbus_connection() {
                                         bus.call(
                                             Some(APP_ID),
-                                            "/io/Astal/Palobar/RustDock",
+                                            "/io/Palobar/Dock",
                                             "org.gtk.Actions",
                                             "Activate",
                                             Some(
@@ -766,7 +766,7 @@ pub(crate) fn register_panel_action(app: &gtk::Application) -> Rc<Controller> {
                 if let Some(bus) = app.dbus_connection() {
                     bus.call(
                         Some(APP_ID),
-                        "/io/Astal/Palobar/RustDock",
+                        "/io/Palobar/Dock",
                         "org.freedesktop.Application",
                         "Activate",
                         Some(
