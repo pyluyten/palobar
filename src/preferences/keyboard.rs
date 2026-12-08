@@ -3,7 +3,6 @@ use crate::compositor::{self, Action, KeyboardLayouts as Layouts};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -465,22 +464,6 @@ async fn global_shortcuts_status() -> String {
     }
 }
 
-const SHORTCUT_SCHEMA: &str = "org.gnome.settings-daemon.global-shortcuts";
-type ApplicationShortcuts = Vec<(String, HashMap<String, glib::Variant>)>;
-
-fn shortcut_settings() -> Option<(gio::Settings, gio::SettingsSchema)> {
-    let source = gio::SettingsSchemaSource::default()?;
-    let registry = source.lookup(SHORTCUT_SCHEMA, true)?;
-    let app = source.lookup(&format!("{SHORTCUT_SCHEMA}.application"), true)?;
-    if !registry.has_key("applications") || !app.has_key("shortcuts") {
-        return None;
-    }
-    Some((
-        gio::Settings::new_full(&registry, gio::SettingsBackend::NONE, None),
-        app,
-    ))
-}
-
 fn accelerator_list(text: &str) -> Result<Vec<String>, String> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
@@ -498,446 +481,9 @@ fn accelerator_list(text: &str) -> Result<Vec<String>, String> {
     Ok(shortcuts)
 }
 
-async fn save_shortcut(
-    settings: &gio::Settings,
-    app_id: &str,
-    shortcut_id: &str,
-    shortcuts: Vec<String>,
-) -> Result<(), String> {
-    update_shortcuts(settings, app_id, |bindings| {
-        let (_, properties) = bindings
-            .iter_mut()
-            .find(|(id, _)| id == shortcut_id)
-            .ok_or("This shortcut is no longer registered.")?;
-        properties.insert("shortcuts".into(), shortcuts.to_variant());
-        Ok(())
-    })
-    .await
-}
-
-async fn update_shortcuts(
-    settings: &gio::Settings,
-    app_id: &str,
-    update: impl FnOnce(&mut ApplicationShortcuts) -> Result<(), &'static str>,
-) -> Result<(), String> {
-    let bus = gio::bus_get_future(gio::BusType::Session)
-        .await
-        .map_err(|error| error.to_string())?;
-    let previous = settings.value("shortcuts");
-    let mut bindings = previous
-        .get::<ApplicationShortcuts>()
-        .ok_or("Unsupported GNOME shortcut format.")?;
-    update(&mut bindings)?;
-    let updated = bindings.to_variant();
-    settings
-        .set_value("shortcuts", &updated)
-        .map_err(|error| error.to_string())?;
-
-    let _ = gio::spawn_blocking(gio::Settings::sync).await;
-    let result = bus
-        .call_future(
-            Some("org.freedesktop.impl.portal.desktop.gnome"),
-            "/org/gnome/globalshortcuts",
-            "org.gnome.GlobalShortcutsRebind",
-            "RebindShortcuts",
-            Some(&(app_id, bindings).to_variant()),
-            Some(glib::VariantTy::UNIT),
-            gio::DBusCallFlags::NONE,
-            3000,
-        )
-        .await;
-    if let Err(error) = result {
-        if settings.value("shortcuts") == updated {
-            settings.set_value("shortcuts", &previous)
-                .map_err(|rollback| format!("Could not rebind the shortcut. {error} The previous setting could not be restored. {rollback}"))?;
-        }
-        return Err(format!("Could not rebind the shortcut. {error}"));
-    }
-    Ok(())
-}
-
-fn edit_shortcut(
-    parent: &gtk::ApplicationWindow,
-    list: &gtk::Box,
-    settings: gio::Settings,
-    app_id: String,
-    id: String,
-    name: &str,
-    shortcuts: &[String],
-) {
-    let dialog = gtk::Dialog::builder()
-        .title("Edit Global Shortcut")
-        .transient_for(parent)
-        .destroy_with_parent(true)
-        .modal(true)
-        .default_width(460)
-        .build();
-    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-    dialog.add_button("Save", gtk::ResponseType::Accept);
-    let content = dialog.content_area();
-    content.set_spacing(8);
-    content.add_css_class("prefs-page-body");
-    content.append(&label(name, "prefs-row-title"));
-    let entry = gtk::Entry::builder()
-        .text(shortcuts.join(", "))
-        .placeholder_text("<Super>a")
-        .build();
-    entry.update_property(&[gtk::accessible::Property::Label("Shortcut bindings")]);
-    content.append(&entry);
-    content.append(&label(
-        "Separate multiple shortcuts with commas. Leave blank to disable.",
-        "prefs-muted",
-    ));
-    let record = gtk::ToggleButton::with_label("Record Shortcut");
-    record.set_halign(gtk::Align::Start);
-    content.append(&record);
-    let status = label("", "error");
-    status.set_visible(false);
-    content.append(&status);
-    record.connect_toggled(|button| {
-        button.set_label(if button.is_active() {
-            button.grab_focus();
-            "Press a Shortcut…"
-        } else {
-            "Record Shortcut"
-        });
-    });
-    record.connect_has_focus_notify(|button| {
-        if !button.has_focus() {
-            button.set_active(false);
-        }
-    });
-    let keys = gtk::EventControllerKey::new();
-    keys.connect_key_pressed({
-        let entry = entry.downgrade();
-        move |controller, key, _, modifiers| {
-            let Some(button) = controller.widget().and_downcast::<gtk::ToggleButton>() else {
-                return glib::Propagation::Proceed;
-            };
-            if !button.is_active() {
-                return glib::Propagation::Proceed;
-            }
-            if key == gdk::Key::Escape {
-                button.set_active(false);
-            } else {
-                let modifiers = modifiers & gtk::accelerator_get_default_mod_mask();
-                if gtk::accelerator_valid(key, modifiers) {
-                    if let Some(entry) = entry.upgrade() {
-                        entry.set_text(&gtk::accelerator_name(key.to_lower(), modifiers));
-                    }
-                    button.set_active(false);
-                }
-            }
-            glib::Propagation::Stop
-        }
-    });
-    record.add_controller(keys);
-    let pending = Rc::new(Cell::new(false));
-    dialog.connect_close_request({
-        let pending = pending.clone();
-        move |_| {
-            if pending.get() {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        }
-    });
-    let list = list.downgrade();
-    let parent = parent.downgrade();
-    dialog.connect_response(move |dialog, response| {
-        if pending.get() {
-            return;
-        }
-        if response != gtk::ResponseType::Accept {
-            dialog.destroy();
-            return;
-        }
-        let shortcuts = match accelerator_list(&entry.text()) {
-            Ok(shortcuts) => shortcuts,
-            Err(error) => {
-                status.set_text(&error);
-                status.set_visible(true);
-                return;
-            }
-        };
-        pending.set(true);
-        dialog.set_response_sensitive(gtk::ResponseType::Accept, false);
-        dialog.set_response_sensitive(gtk::ResponseType::Cancel, false);
-        let (dialog, status) = (dialog.downgrade(), status.downgrade());
-        let (settings, app_id, id, list, parent, pending) = (
-            settings.clone(),
-            app_id.clone(),
-            id.clone(),
-            list.clone(),
-            parent.clone(),
-            pending.clone(),
-        );
-        glib::spawn_future_local(async move {
-            let result = save_shortcut(&settings, &app_id, &id, shortcuts).await;
-            pending.set(false);
-            let Some(dialog) = dialog.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(()) => {
-                    dialog.destroy();
-                    if let (Some(list), Some(parent)) = (list.upgrade(), parent.upgrade()) {
-                        render_global_shortcuts(&list, &parent);
-                    }
-                }
-                Err(error) => {
-                    dialog.set_response_sensitive(gtk::ResponseType::Accept, true);
-                    dialog.set_response_sensitive(gtk::ResponseType::Cancel, true);
-                    if let Some(status) = status.upgrade() {
-                        status.set_text(&error);
-                        status.set_visible(true);
-                    }
-                }
-            }
-        });
-    });
-    dialog.present();
-}
-
-fn remove_shortcut_button(
-    window: &gtk::ApplicationWindow,
-    list: &gtk::Box,
-    settings: &gio::Settings,
-    app_id: &str,
-    shortcut: Option<(&str, &str)>,
-) -> gtk::Button {
-    let button = gtk::Button::with_label(if shortcut.is_some() {
-        "Remove"
-    } else {
-        "Remove All"
-    });
-    button.add_css_class("prefs-btn");
-    button.set_valign(gtk::Align::Center);
-    button.set_sensitive(settings.is_writable("shortcuts"));
-    let message = match shortcut {
-        Some((_, name)) => format!("Remove “{name}” from {app_id}?"),
-        None => format!("Remove all global shortcuts for {app_id}?"),
-    };
-    let id = shortcut.map(|(id, _)| id.to_owned());
-    let (window, list, settings, app_id) = (
-        window.downgrade(),
-        list.downgrade(),
-        settings.clone(),
-        app_id.to_owned(),
-    );
-    button.connect_clicked(move |_| {
-        let Some(parent) = window.upgrade() else {
-            return;
-        };
-        let dialog = gtk::MessageDialog::builder()
-            .transient_for(&parent)
-            .destroy_with_parent(true)
-            .modal(true)
-            .text(&message)
-            .secondary_text("The application may register these shortcuts again.")
-            .build();
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog
-            .add_button("Remove", gtk::ResponseType::Accept)
-            .add_css_class("destructive-action");
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let (window, list, settings, app_id, id) = (
-            window.clone(),
-            list.clone(),
-            settings.clone(),
-            app_id.clone(),
-            id.clone(),
-        );
-        dialog.connect_response(move |dialog, response| {
-            if response != gtk::ResponseType::Accept {
-                dialog.destroy();
-                return;
-            }
-            dialog.set_response_sensitive(gtk::ResponseType::Accept, false);
-            let (dialog, window, list, settings, app_id, id) = (
-                dialog.downgrade(),
-                window.clone(),
-                list.clone(),
-                settings.clone(),
-                app_id.clone(),
-                id.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let result = update_shortcuts(&settings, &app_id, |bindings| {
-                    if let Some(id) = id {
-                        bindings.retain(|(candidate, _)| candidate != &id);
-                    } else {
-                        bindings.clear();
-                    }
-                    Ok(())
-                })
-                .await;
-                match result {
-                    Ok(()) => {
-                        if let Some(dialog) = dialog.upgrade() {
-                            dialog.destroy();
-                        }
-                        if let (Some(list), Some(window)) = (list.upgrade(), window.upgrade()) {
-                            render_global_shortcuts(&list, &window);
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(dialog) = dialog.upgrade() {
-                            dialog.set_secondary_text(Some(&error));
-                            dialog.set_response_sensitive(gtk::ResponseType::Accept, true);
-                        }
-                    }
-                }
-            });
-        });
-        dialog.present();
-    });
-    button
-}
-
-fn render_global_shortcuts(list: &gtk::Box, window: &gtk::ApplicationWindow) {
-    let mut child = list.first_child();
-    while let Some(widget) = child {
-        child = widget.next_sibling();
-        if let Some(group) = widget.downcast_ref::<gtk::Box>() {
-            let mut section = group.first_child();
-            while let Some(item) = section {
-                section = item.next_sibling();
-                if item.has_css_class("gnome-shortcuts-section") {
-                    group.remove(&item);
-                }
-            }
-            if group.first_child() == group.last_child() {
-                list.remove(group);
-            }
-        } else {
-            list.remove(&widget);
-        }
-    }
-    let Some((registry, schema)) = shortcut_settings() else {
-        return;
-    };
-    let mut apps: Vec<_> = registry.strv("applications").into_iter().collect();
-    apps.sort_unstable();
-    apps.dedup();
-    for app_id in apps {
-        if app_id.is_empty() || app_id.contains('/') {
-            continue;
-        }
-        let path = format!("/org/gnome/settings-daemon/global-shortcuts/{app_id}/");
-        let settings = gio::Settings::new_full(&schema, gio::SettingsBackend::NONE, Some(&path));
-        let Some(shortcuts) = settings.value("shortcuts").get::<ApplicationShortcuts>() else {
-            continue;
-        };
-        if shortcuts.is_empty() {
-            continue;
-        }
-        let desktop = gio::DesktopAppInfo::new(&format!("{app_id}.desktop"));
-        let name = desktop
-            .as_ref()
-            .map_or_else(|| app_id.to_string(), |app| app.display_name().into());
-        let group = shortcut_group(list, &app_id);
-        let application = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        application.add_css_class("gnome-shortcuts-section");
-        group.append(&application);
-        let header = row(&application, false);
-        let source = label("GNOME Shortcuts", "prefs-muted");
-        source.set_hexpand(true);
-        header.append(&source);
-        let remove_all = remove_shortcut_button(window, list, &settings, &app_id, None);
-        remove_all.set_label("Remove All GNOME Shortcuts");
-        header.append(&remove_all);
-        let count = shortcuts.len();
-        for (index, (id, properties)) in shortcuts.into_iter().enumerate() {
-            let description = properties
-                .get("description")
-                .and_then(glib::Variant::str)
-                .unwrap_or(&id);
-            let bindings = properties
-                .get("shortcuts")
-                .and_then(glib::Variant::get::<Vec<String>>)
-                .unwrap_or_default();
-            let title = format!("{name} — {description}");
-            let remove =
-                remove_shortcut_button(window, list, &settings, &app_id, Some((&id, description)));
-            let details = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            details.set_hexpand(true);
-            details.append(&label(description, "prefs-row-title"));
-            let display = bindings
-                .iter()
-                .map(|binding| {
-                    gtk::accelerator_parse(binding).map_or_else(
-                        || binding.clone(),
-                        |(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string(),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            details.append(&label(
-                if bindings.is_empty() {
-                    "Disabled"
-                } else {
-                    &display
-                },
-                "prefs-muted",
-            ));
-            let row = row(&application, index + 1 == count);
-            row.append(&details);
-            let edit = gtk::Button::with_label("Edit");
-            edit.add_css_class("prefs-btn");
-            edit.set_valign(gtk::Align::Center);
-            edit.set_sensitive(settings.is_writable("shortcuts"));
-            let (window, list, settings, app_id) = (
-                window.downgrade(),
-                list.downgrade(),
-                settings.clone(),
-                app_id.to_string(),
-            );
-            edit.connect_clicked(move |_| {
-                if let (Some(window), Some(list)) = (window.upgrade(), list.upgrade()) {
-                    edit_shortcut(
-                        &window,
-                        &list,
-                        settings.clone(),
-                        app_id.clone(),
-                        id.clone(),
-                        &title,
-                        &bindings,
-                    );
-                }
-            });
-            row.append(&edit);
-            row.append(&remove);
-        }
-    }
-    if list.first_child().is_none() {
-        list.append(&label(
-            "No applications have registered global shortcuts.",
-            "prefs-muted",
-        ));
-    }
-}
-
-fn shortcut_group(list: &gtk::Box, app_id: &str) -> gtk::Box {
-    let mut child = list.first_child();
-    while let Some(widget) = child {
-        child = widget.next_sibling();
-        if widget.widget_name() == app_id {
-            if let Ok(group) = widget.downcast::<gtk::Box>() {
-                return group;
-            }
-        }
-    }
-    let section = shortcut_header(app_id);
-    list.append(&section);
-    section
-}
-
 fn shortcut_header(app_id: &str) -> gtk::Box {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 0);
     section.add_css_class("prefs-group");
-    section.set_widget_name(app_id);
     let header = row(&section, false);
     let desktop = gio::DesktopAppInfo::new(&format!("{app_id}.desktop"));
     if let Some(icon) = desktop.as_ref().and_then(|app| app.icon()) {
@@ -1021,7 +567,7 @@ fn shortcut_fields(
     (section, entries)
 }
 
-pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow) {
+pub(super) fn global_shortcuts(page: &gtk::Box) {
     let service = group(page, "Service Status", None);
     let status_row = row(&service, true);
     let statuses = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -1043,12 +589,11 @@ pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow)
     let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
     page.append(&list);
     let saved = list.downgrade();
-    let parent = window.downgrade();
     page.connect_map(move |_| {
-        let (saved, parent) = (saved.clone(), parent.clone());
+        let saved = saved.clone();
         glib::spawn_future_local(async move {
             let result = crate::shortcut_portal::saved_bindings().await;
-            let (Some(saved), Some(parent)) = (saved.upgrade(), parent.upgrade()) else {
+            let Some(saved) = saved.upgrade() else {
                 return;
             };
             while let Some(child) = saved.first_child() {
@@ -1065,7 +610,8 @@ pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow)
                 }
             };
             for (id, bindings) in bindings {
-                let group = shortcut_group(&saved, &id);
+                let group = shortcut_header(&id);
+                saved.append(&group);
                 let heading = row(&group, false);
                 heading.append(&label("Saved Palobar Shortcuts", "prefs-muted"));
                 let (section, entries) = shortcut_fields(bindings);
@@ -1109,7 +655,6 @@ pub(super) fn global_shortcuts(page: &gtk::Box, window: &gtk::ApplicationWindow)
                     });
                 });
             }
-            render_global_shortcuts(&saved, &parent);
         });
     });
 }

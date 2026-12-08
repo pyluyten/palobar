@@ -1183,7 +1183,7 @@ pub fn run_global_shortcuts() -> glib::ExitCode {
         );
         let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
         page.add_css_class("prefs-page-body");
-        keyboard::global_shortcuts(&page, &window);
+        keyboard::global_shortcuts(&page);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&page)

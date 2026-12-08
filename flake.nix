@@ -6,8 +6,6 @@
   outputs = {nixpkgs, ...}: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    gnomeSettings = pkgs.gnome-settings-daemon;
-    shortcutSchemas = "${gnomeSettings.gsettings-schemas or (pkgs.lib.getLib gnomeSettings)}/share/gsettings-schemas/${gnomeSettings.name}";
     runtimeTools = with pkgs; [
       niri
       networkmanager
@@ -47,7 +45,6 @@
 
       preFixup = ''
         gappsWrapperArgs+=(
-          --prefix XDG_DATA_DIRS : "${shortcutSchemas}"
           --set PALOBAR_GTKSOURCE_LANGUAGE_DIR "$out/share/palobar/language-specs"
           --suffix PATH : "${pkgs.lib.makeBinPath runtimeTools}"
           --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath [pkgs.pam pkgs.polkit]}"
