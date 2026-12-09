@@ -125,6 +125,9 @@ programs.palobar.enable = false;
 programs.palobar.portal.enable = true;
 ```
 
+You amy also enable palobar lock screen like this 
+`programs.palobar.lock.enable = true;`
+
 ## other
 
 (PREFIX is optional)

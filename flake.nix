@@ -91,6 +91,7 @@
     in {
       options.programs.palobar = {
         enable = lib.mkEnableOption "the Palobar system package";
+        lock.enable = lib.mkEnableOption "the PAM service for the Palobar lock screen";
         portal.enable = lib.mkOption {
           type = lib.types.bool;
           default = cfg.enable;
@@ -102,6 +103,9 @@
       config = lib.mkMerge [
         (lib.mkIf cfg.enable {
           environment.systemPackages = [palobar];
+        })
+        (lib.mkIf cfg.lock.enable {
+          security.pam.services.palobar = {};
         })
         (lib.mkIf cfg.portal.enable {
           xdg.portal.enable = lib.mkDefault true;
