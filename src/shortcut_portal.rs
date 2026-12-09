@@ -4,7 +4,6 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 pub(crate) const APP_ID: &str = "io.Palobar.ShortcutPortal";
 pub(crate) const CONFIG_SECTION: &str = "globalShortcuts";
-pub(crate) const COMMAND: &str = "global-shortcuts-service";
 
 pub(crate) fn launch() {
     glib::spawn_future_local(async {
@@ -24,7 +23,11 @@ pub(crate) fn launch() {
                 }
             });
             launcher
-                .spawn(&[executable.as_os_str(), std::ffi::OsStr::new(COMMAND)])
+                .spawn(&[
+                    executable.as_os_str(),
+                    std::ffi::OsStr::new("service"),
+                    std::ffi::OsStr::new("global-shortcuts"),
+                ])
                 .map(drop)
                 .map_err(|error| error.to_string())
         })

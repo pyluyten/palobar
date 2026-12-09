@@ -38,91 +38,70 @@ use std::process::Command;
 const HELP: &str = "Usage: palobar <command>
 
 Commands
-  global-shortcuts       Manage global shortcuts
-  global-shortcuts-service  Start the Niri shortcut backend
-  run-command            Open the command launcher
-  run                    Start the panel and desktop services
-  toggle-dock            Toggle the standalone dock
-  toggle-launcher        Toggle the applications launcher
-  toggle-quick-settings  Toggle Quick Settings
-  toggle-calendar        Toggle Calendar and Notifications
-  toggle-clipboard       Toggle Clipboard History
-  display-workspaces [MONITOR]  Open the workspace dialog
-  prefs                  Open Palobar Settings
-  lock                   Lock the Wayland session
-  request-lock           Request locking and return immediately
-  screenshot             Capture a region to a PNG and the clipboard
-  output-power off|on    Turn the session displays off or on
-  close-popup            Close the active panel popup
-  get-active-popup       Print the active panel popup
-  get-unread-count       Print the unread notification count
-  get-bar-state          Print panel state as JSON
-  get-compositor         Print the detected compositor
-  window-prev            Focus the previous window across workspaces
-  window-next            Focus the next window across workspaces
-  quit                   Stop the Rust session or panel
-  version                Print the Palobar version";
+  start                                             Start the panel and desktop services
+  quit                                              Stop the panel and desktop services
+  version                                           Print the Palobar version
+  help                                              Show this help
+  open <prefs|command|global-shortcuts|workspaces>   Open a window
+  open launcher MONITOR [QUERY]                     Open the applications launcher
+  open workspaces [MONITOR]                         Open workspaces for a specific monitor
+  toggle <dock|launcher|quick-settings|calendar|clipboard>
+  close <popup|launcher>                            Close the active panel popup or launcher
+  window <prev|next>                                Focus a window across workspaces
+  action lock [--no-wait]                           Lock the Wayland session
+  action power <on|off>                             Turn the session displays on or off
+  screenshot                                        Capture a region to a PNG and the clipboard
+  get <active-popup|unread-count|bar-state|compositor>
+  service global-shortcuts                          Start the Niri shortcut backend";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let command = args.next().map(|command| {
-        if command == "launcher" {
-            "toggle-launcher".into()
-        } else {
-            command
-        }
-    });
-    let mut args: Vec<_> = args.collect();
+    let mut argv = std::env::args_os().skip(1);
+    let command = argv.next();
+    let args: Vec<_> = argv.collect();
     let mode = command.as_deref().and_then(std::ffi::OsStr::to_str);
-    if matches!(mode, Some("toggle-launcher" | "close-launcher")) && args.is_empty()
-        || mode == Some("open-launcher")
-            && (1..=2).contains(&args.len())
-            && args[0]
-                .to_str()
-                .is_some_and(|index| index.parse::<u32>().is_ok())
-    {
-        if mode == Some("open-launcher") && args.len() == 2 {
-            let mut query = std::ffi::OsString::from("query=");
-            query.push(&args[1]);
-            args[1] = query;
-        }
-        args.insert(0, command.expect("launcher command"));
-        return launcher::run(&args);
-    }
-    if mode == Some(preferences::PREVIEW_COMMAND) {
-        return preferences::run_preview(&args);
-    }
-    if mode == Some(workspace_dialog::ACTION) {
-        return workspace_dialog::run(&args);
-    }
-    if mode == Some("output-power") {
-        let enabled = match args.as_slice() {
-            [value] if value == "on" => true,
-            [value] if value == "off" => false,
-            _ => {
-                eprintln!("Usage: palobar output-power off|on");
-                return ExitCode::FAILURE;
-            }
-        };
-        return match compositor::execute(compositor::Action::SetOutputPower(enabled)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("[palobar] Could not set display power: {error}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    if !args.is_empty() {
-        eprintln!("{HELP}");
-        return ExitCode::FAILURE;
-    }
 
-    match command
-        .as_deref()
-        .map(|arg| arg.to_str().unwrap_or_default())
-    {
-        Some("window-prev" | "window-next") => {
-            match compositor::cycle_windows(mode == Some("window-next")) {
+    match (mode, args.as_slice()) {
+        (Some("open"), [target, monitor, query @ ..])
+            if target == "launcher"
+                && query.len() <= 1
+                && monitor
+                    .to_str()
+                    .is_some_and(|index| index.parse::<u32>().is_ok()) =>
+        {
+            let mut launcher_args = vec!["open-launcher".into(), monitor.clone()];
+            if let Some(text) = query.first() {
+                let mut argument = std::ffi::OsString::from("query=");
+                argument.push(text);
+                launcher_args.push(argument);
+            }
+            launcher::run(&launcher_args)
+        }
+        (Some("close"), [target]) if target == "launcher" => {
+            launcher::run(&["close-launcher".into()])
+        }
+        (Some(preferences::PREVIEW_COMMAND), args) => preferences::run_preview(args),
+        (Some("open"), [target, rest @ ..]) if target == "workspaces" => {
+            workspace_dialog::run(rest)
+        }
+        (Some("action"), [target, value]) if target == "power" => {
+            let enabled = match value.to_str() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    eprintln!("Usage: palobar action power <on|off>");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match compositor::execute(compositor::Action::SetOutputPower(enabled)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("[palobar] Could not set display power: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (Some("window"), [direction]) if direction == "prev" || direction == "next" => {
+            match compositor::cycle_windows(direction == "next") {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("[palobar] Could not cycle windows: {error}");
@@ -130,62 +109,80 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some("screenshot") => screenshot::run(),
-        Some("run-command") => run_command::run(),
-        Some("run") => start_session(),
-        Some("__run") => bar::run(),
-        Some("quit") => panel_popup::control_action("quit"),
-        Some("close-popup" | "close-popups") => panel_popup::control_action("close-popups"),
-        Some("get-active-popup" | "get-unread-count" | "get-bar-state") => {
-            panel_popup::print_state(mode.unwrap_or_default())
+        (Some("screenshot"), []) => screenshot::run(),
+        (Some("start"), []) => start_session(),
+        (Some("__run"), []) => bar::run(),
+        (Some("quit"), []) => panel_popup::control_action("quit"),
+        (Some("open"), [target]) if target == "command" => run_command::run(),
+        (Some("open"), [target]) if target == "global-shortcuts" => {
+            preferences::run_global_shortcuts()
         }
-        Some("toggle-dock") => dock::run(),
-        Some(quick_settings::ACTION) => toggle_popup(
+        (Some("open"), [target]) if target == "prefs" => preferences::run(),
+        (Some("close"), [target]) if target == "popup" => {
+            panel_popup::control_action("close-popups")
+        }
+        (Some("toggle"), [target]) if target == "dock" => dock::run(),
+        (Some("toggle"), [target]) if target == "launcher" => {
+            launcher::run(&["toggle-launcher".into()])
+        }
+        (Some("toggle"), [target]) if target == "quick-settings" => toggle_popup(
             quick_settings::ACTION,
             "io.Palobar.QuickSettings",
             style::install_panel,
             quick_settings::toggle_first_monitor,
         ),
-        Some(calendar::ACTION) => toggle_popup(
+        (Some("toggle"), [target]) if target == "calendar" => toggle_popup(
             calendar::ACTION,
             "io.Palobar.Calendar",
             style::install_panel,
             calendar::toggle_first_monitor,
         ),
-        Some(clipboard::ACTION) => toggle_popup(
+        (Some("toggle"), [target]) if target == "clipboard" => toggle_popup(
             clipboard::ACTION,
             "io.Palobar.Clipboard",
             style::install_panel,
             clipboard::toggle_first_monitor,
         ),
-        Some(shortcut_portal::COMMAND) => shortcut_portal::run(),
-        Some("global-shortcuts") => preferences::run_global_shortcuts(),
-        Some("prefs") => preferences::run(),
-        Some("lock") => lockscreen::run(),
-        Some("request-lock") => lockscreen::request_lock(),
-        Some("get-compositor") => match compositor::detected_kind() {
-            Some(kind) => {
-                println!("{}", kind.name().to_ascii_lowercase());
-                ExitCode::SUCCESS
-            }
-            None => {
-                println!("unknown");
-                ExitCode::FAILURE
-            }
+        (Some("service"), [target]) if target == "global-shortcuts" => shortcut_portal::run(),
+        (Some("action"), [target]) if target == "lock" => lockscreen::run(),
+        (Some("action"), [target, flag]) if target == "lock" && flag == "--no-wait" => {
+            lockscreen::request_lock()
+        }
+        (Some("get"), [target]) => match target.to_str() {
+            Some("active-popup") => panel_popup::print_state("get-active-popup"),
+            Some("unread-count") => panel_popup::print_state("get-unread-count"),
+            Some("bar-state") => panel_popup::print_state("get-bar-state"),
+            Some("compositor") => match compositor::detected_kind() {
+                Some(kind) => {
+                    println!("{}", kind.name().to_ascii_lowercase());
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    println!("unknown");
+                    ExitCode::FAILURE
+                }
+            },
+            _ => invalid_command(),
         },
-        Some("version") => {
+        (Some("version"), []) => {
             println!("{}", include_str!("../VERSION").trim());
             ExitCode::SUCCESS
         }
-        None | Some("--help" | "-h") => {
+        (None, []) if command.is_none() => {
             println!("{HELP}");
             ExitCode::SUCCESS
         }
-        _ => {
-            eprintln!("{HELP}");
-            ExitCode::FAILURE
+        (Some("help" | "--help" | "-h"), []) => {
+            println!("{HELP}");
+            ExitCode::SUCCESS
         }
+        _ => invalid_command(),
     }
+}
+
+fn invalid_command() -> ExitCode {
+    eprintln!("{HELP}");
+    ExitCode::FAILURE
 }
 
 fn start_session() -> ExitCode {

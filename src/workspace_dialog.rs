@@ -706,7 +706,7 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
         _ => None,
     };
     let Some(index) = index else {
-        eprintln!("Usage: palobar display-workspaces [MONITOR]");
+        eprintln!("Usage: palobar open workspaces [MONITOR]");
         return glib::ExitCode::FAILURE;
     };
     let panel_id = crate::bar::APP_ID;

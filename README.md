@@ -1,6 +1,8 @@
 **convenience shell**
 
-ealobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent to avoid need to install many gnome components. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
+palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
+
+Niri only : may also be used as global shortcuts agent.
 
 ![bar](screenshot/top-bar.png)
 
@@ -152,37 +154,28 @@ dependencies for main distrib
 
 ## components
 
-The start point is to spawn `palobar run` and include it at wm startup. It will display the panel if enabled, and offer the various services whenever activated.
+The start point is to spawn `palobar start` and include it at wm startup. It will display the panel if enabled, and offer the various services whenever activated.
 
 Almost everything may be run from the panel, however it is possible to directly invoke some component
 
-* `palobar prefs` imitates gnome-control-center
-* `palobar run-command` (alt+f2 type)
-* `palobar toggle-launcher` is particularly helpful on sway because there is no overview.
-* `palobar toggle-dock`
+* `palobar open prefs` imitates gnome-control-center
+* `palobar open command` (alt+f2 type)
+* `palobar toggle launcher` is particularly helpful on sway because there is no overview.
+* `palobar toggle dock`
 
-Run `palobar` without arg to view all options.
+Run `palobar help` to view all options.
 
 
 ### Global Shortcuts portal for Niri
 
-If you enable it, it is no more needed to have gnome-control-center / gnome-settings-daemon to use global shortcuts under niri. Starting palobar will start the `global-shortcuts-service` process.
+If you enable it in the UI, it is no more needed to have gnome-control-center / gnome-settings-daemon to use global shortcuts under niri. Starting palobar will start the `palobar service global-shortcuts` process.
 
-You need to precise in your niri-portals.conf to use it in `~/.config/xdg-desktop-portal/niri-portals.conf` (under `$XDG_CONFIG_HOME` if set):
+You need to precise in your niri-portals.conf to use it in `~/.config/xdg-desktop-portal/niri-portals.conf`
 
 ```ini
 [preferred]
 org.freedesktop.impl.portal.GlobalShortcuts=palobar
 ```
-
-nixos might customize portal like this : 
-
-```nix
-imports = [ inputs.palobar.nixosModules.default ];
-programs.palobar.enable = true;
-```
-
-This installs Palobar system-wide and enables its Global Shortcuts backend by default under Niri. 
 
 
 # TODO

@@ -506,6 +506,13 @@ pub(crate) fn request_lock() -> glib::ExitCode {
 
 pub(crate) fn start_lock(flags: gio::SubprocessFlags) -> Result<gio::Subprocess, String> {
     let executable: PathBuf = std::env::current_exe().map_err(|error| error.to_string())?;
-    gio::Subprocess::newv(&[executable.as_os_str(), OsStr::new("lock")], flags)
-        .map_err(|error| error.to_string())
+    gio::Subprocess::newv(
+        &[
+            executable.as_os_str(),
+            OsStr::new("action"),
+            OsStr::new("lock"),
+        ],
+        flags,
+    )
+    .map_err(|error| error.to_string())
 }

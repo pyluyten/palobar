@@ -1201,7 +1201,11 @@ pub fn launch() -> Result<(), String> {
 fn launch_command(command: &str) -> Result<(), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     gio::Subprocess::newv(
-        &[executable.as_os_str(), OsStr::new(command)],
+        &[
+            executable.as_os_str(),
+            OsStr::new("open"),
+            OsStr::new(command),
+        ],
         gio::SubprocessFlags::NONE,
     )
     .map(drop)

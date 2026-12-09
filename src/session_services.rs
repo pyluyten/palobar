@@ -160,7 +160,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
     let mut command = Vec::new();
     let quoted_executable = glib::shell_quote(executable);
     let executable = quoted_executable.to_string_lossy();
-    let lock_command = format!("{executable} request-lock");
+    let lock_command = format!("{executable} action lock --no-wait");
     let lock_delay = lock["autoLockDelaySeconds"]
         .as_f64()
         .filter(|_| lock["enabled"].as_bool() != Some(false))
@@ -172,7 +172,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
         .then(|| seconds(&power["screenBlankMinutes"], 10.0, 60.0))
         .flatten();
     if let Some(blank_time) = blank_time {
-        let mut blank = format!("{executable} output-power off");
+        let mut blank = format!("{executable} action power off");
         if lock_delay == Some(0) {
             blank.push_str(" && ");
             blank.push_str(&lock_command);
@@ -182,7 +182,7 @@ fn idle(power: &Value, lock: &Value, executable: &OsStr) -> Command {
             blank_time.to_string().into(),
             blank.into(),
             "resume".into(),
-            format!("{executable} output-power on").into(),
+            format!("{executable} action power on").into(),
         ]);
         if let Some(at) = lock_delay
             .filter(|delay| *delay > 0)
@@ -496,7 +496,7 @@ mod tests {
             [
                 "timeout",
                 "90",
-                "'/path with spaces/palobar' request-lock",
+                "'/path with spaces/palobar' action lock --no-wait",
                 "timeout",
                 "900",
                 "systemctl suspend"
@@ -505,9 +505,9 @@ mod tests {
         assert_eq!(
             &execute(0)[4..7],
             [
-                "'/path with spaces/palobar' output-power off && '/path with spaces/palobar' request-lock",
+                "'/path with spaces/palobar' action power off && '/path with spaces/palobar' action lock --no-wait",
                 "resume",
-                "'/path with spaces/palobar' output-power on",
+                "'/path with spaces/palobar' action power on",
             ]
         );
         let disabled = serde_json::json!({"screenBlankEnabled": false});

@@ -46,13 +46,13 @@ install:
 install-desktop:
 	install -d "$(DESTDIR)$(APPLICATIONSDIR)"
 	printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Palobar Preferences' \
-		'Exec="$(BINDIR)/palobar" prefs' 'Icon=io.Palobar.Preferences' \
+		'Exec="$(BINDIR)/palobar" open prefs' 'Icon=io.Palobar.Preferences' \
 		'Categories=Settings;' > "$(DESTDIR)$(APPLICATIONSDIR)/$(PREFS_DESKTOP)"
 
 install-portal:
 	install -d "$(DESTDIR)$(DBUSSERVICESDIR)" "$(DESTDIR)$(PORTALSDIR)"
 	printf '%s\n' '[D-BUS Service]' 'Name=$(SHORTCUT_PORTAL)' \
-		'Exec="$(BINDIR)/palobar" global-shortcuts-service' \
+		'Exec="$(BINDIR)/palobar" service global-shortcuts' \
 		> "$(DESTDIR)$(DBUSSERVICESDIR)/$(SHORTCUT_PORTAL).service"
 	printf '%s\n' '[portal]' 'DBusName=$(SHORTCUT_PORTAL)' \
 		'Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;' \
