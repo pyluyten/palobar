@@ -458,7 +458,7 @@ impl Compositor for Hyprland {
 
     fn execute(&self, action: Action) -> Result<()> {
         match action {
-            Action::LogOut => Err(unsupported("logging out")),
+            Action::LogOut => self.dispatch("hl.dsp.exit()", "exit"),
             Action::FocusWorkspace(id) => {
                 let workspace = self.workspace_selector(id)?;
                 self.dispatch(
@@ -633,6 +633,7 @@ mod tests {
                     r#"/eval return hl.dispatch(hl.dsp.window.close({ window = "address:0xabc" }))"#,
                     "ok",
                 ),
+                ("/eval return hl.dispatch(hl.dsp.exit())", "ok"),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
@@ -659,6 +660,7 @@ mod tests {
             ))
             .unwrap();
         backend.execute(Action::CloseWindow(windows[0].id)).unwrap();
+        backend.execute(Action::LogOut).unwrap();
         server.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
