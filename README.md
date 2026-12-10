@@ -184,3 +184,10 @@ org.freedesktop.impl.portal.GlobalShortcuts=palobar
 # TODO
 
 See [TODO](TODO.md).
+
+
+# Compositors support
+
+- OK  : niri, sway,
+- WIP : hyprland
+
