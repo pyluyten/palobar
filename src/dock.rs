@@ -164,6 +164,12 @@ pub enum ApplicationsButton {
     Hide,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    Standalone,
+    Overview,
+}
+
 struct Dock {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     container: glib::WeakRef<gtk::Box>,
@@ -557,8 +563,12 @@ fn build_standalone(
     window.set_layer(Layer::Overlay);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
     window.set_margin(Edge::Bottom, 24);
-    let container = dock_contents(&window, ApplicationsButton::Show);
-    window.set_child(Some(&animated_dock(&container)));
+    window.auto_exclusive_zone_enable();
+    window.set_child(Some(&widget(
+        &window,
+        ApplicationsButton::Show,
+        Mode::Standalone,
+    )));
 
     let keys = gtk::EventControllerKey::new();
     keys.connect_key_pressed(|controller, key, _, _| {
@@ -873,12 +883,19 @@ fn animated_dock(container: &gtk::Box) -> gtk::Box {
     frame
 }
 
-pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton) -> gtk::Box {
+pub fn widget(
+    window: &gtk::ApplicationWindow,
+    applications: ApplicationsButton,
+    mode: Mode,
+) -> gtk::Box {
+    if matches!(mode, Mode::Standalone) {
+        return build_widget(window, applications);
+    }
     let Some(action) = window
         .application()
         .and_then(|app| app.lookup_action(ACTION))
     else {
-        return animated_dock(&dock_contents(window, applications));
+        return build_widget(window, applications);
     };
     let wrapper = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     wrapper.set_visible(false);
@@ -886,10 +903,7 @@ pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton)
     wrapper.connect_visible_notify(move |wrapper| {
         if wrapper.get_visible() && wrapper.first_child().is_none() {
             if let Some(window) = window.upgrade() {
-                wrapper.append(&animated_dock(&dock_contents(
-                    &window,
-                    applications.clone(),
-                )));
+                wrapper.append(&build_widget(&window, applications.clone()));
             }
         }
     });
@@ -899,6 +913,10 @@ pub fn widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton)
         .transform_to(|_, state: glib::Variant| state.get::<bool>().map(|visible| !visible))
         .build();
     wrapper
+}
+
+fn build_widget(window: &gtk::ApplicationWindow, applications: ApplicationsButton) -> gtk::Box {
+    animated_dock(&dock_contents(window, applications))
 }
 
 fn dock_contents(window: &gtk::ApplicationWindow, applications: ApplicationsButton) -> gtk::Box {

@@ -68,6 +68,7 @@ fn capture(
                 open_launcher(&app, &target, "");
             }
         })),
+        dock::Mode::Overview,
     );
     dock.set_halign(gtk::Align::Center);
     // The spacer above the dock owns the extra height, outside the input region.

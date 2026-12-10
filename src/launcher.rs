@@ -787,7 +787,7 @@ fn build_launcher(
         .margin_end(18)
         .width_request(1020.min(geometry.width() - 36))
         .build();
-    let dock = dock::widget(&window, ApplicationsButton::Hide);
+    let dock = dock::widget(&window, ApplicationsButton::Hide, dock::Mode::Overview);
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
     let workspaces = crate::workspace_preview::build(&window, monitor, overview);
