@@ -49,6 +49,7 @@ Commands
   close <popup|launcher>                            Close the active panel popup or launcher
   window <prev|next>                                Focus a window across workspaces
   action lock [--no-wait]                           Lock the Wayland session
+  action logout                                     Log out of the current session
   action power <on|off>                             Turn the session displays on or off
   screenshot                                        Capture a region to a PNG and the clipboard
   get <active-popup|unread-count|bar-state|compositor>
@@ -82,6 +83,15 @@ fn main() -> ExitCode {
         (Some(preferences::PREVIEW_COMMAND), args) => preferences::run_preview(args),
         (Some("open"), [target, rest @ ..]) if target == "workspaces" => {
             workspace_dialog::run(rest)
+        }
+        (Some("action"), [target]) if target == "logout" => {
+            match compositor::execute(compositor::Action::LogOut) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("[palobar] Could not log out: {error}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         (Some("action"), [target, value]) if target == "power" => {
             let enabled = match value.to_str() {

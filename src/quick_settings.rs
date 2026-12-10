@@ -118,9 +118,23 @@ fn session_button(button: &gtk::Button, window: &gtk::ApplicationWindow, action:
                 .unwrap_or_else(|_| Err("Screenshot worker failed.".into())),
                 SessionAction::Command(args) => command(args).await.map(drop),
                 SessionAction::Compositor(action) => {
-                    crate::compositor::query(move |backend| backend.execute(action))
-                        .await
-                        .map_err(|error| error.to_string())
+                    match crate::compositor::query(move |backend| backend.execute(action)).await {
+                        Ok(()) => Ok(()),
+                        Err(error) => {
+                            let message = error.to_string();
+                            if matches!(error, crate::compositor::Error::Unsupported(..)) {
+                                if let Err(notification_error) = crate::notifications::notify_user(
+                                    "Log out unavailable",
+                                    &message,
+                                )
+                                .await
+                                {
+                                    report(&notification_error);
+                                }
+                            }
+                            Err(message)
+                        }
+                    }
                 }
             };
             if let Err(error) = result {

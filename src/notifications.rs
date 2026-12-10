@@ -22,6 +22,36 @@ const EXPIRED: u32 = 1;
 type Hints = HashMap<String, glib::Variant>;
 type Notify = (String, u32, String, String, String, Vec<String>, Hints, i32);
 
+pub(crate) async fn notify_user(summary: &str, body: &str) -> Result<(), String> {
+    let bus = gio::bus_get_future(gio::BusType::Session)
+        .await
+        .map_err(|error| error.to_string())?;
+    let hints = HashMap::from([(String::from("transient"), true.to_variant())]);
+    let parameters = (
+        String::from("Palobar"),
+        0u32,
+        String::from("dialog-warning-symbolic"),
+        summary.to_owned(),
+        body.to_owned(),
+        Vec::<String>::new(),
+        hints,
+        5000i32,
+    );
+    bus.call_future(
+        Some(BUS_NAME),
+        PATH,
+        BUS_NAME,
+        "Notify",
+        Some(&parameters.to_variant()),
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        1000,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 const INTERFACES: &str = r#"<node>
 <interface name="org.freedesktop.Notifications">
  <method name="GetCapabilities"><arg type="as" direction="out"/></method>

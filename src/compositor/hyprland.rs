@@ -446,6 +446,7 @@ impl Compositor for Hyprland {
 
     fn execute(&self, action: Action) -> Result<()> {
         match action {
+            Action::LogOut => Err(unsupported("logging out")),
             Action::FocusWorkspace(id) => {
                 let workspace = self.workspace_selector(id)?;
                 self.dispatch(
