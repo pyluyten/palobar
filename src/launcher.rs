@@ -905,7 +905,11 @@ async fn close_panel_popups() {
 pub fn launch() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     gio::Subprocess::newv(
-        &[exe.as_os_str(), OsStr::new("toggle-launcher")],
+        &[
+            exe.as_os_str(),
+            OsStr::new("toggle"),
+            OsStr::new("launcher"),
+        ],
         gio::SubprocessFlags::NONE,
     )
     .map(drop)
