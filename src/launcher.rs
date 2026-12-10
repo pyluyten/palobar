@@ -625,6 +625,109 @@ pub fn build(app: &gtk::Application, monitor: &gdk::Monitor, query: &str, overvi
     build_launcher(app, monitor, query, overview, false);
 }
 
+fn reserve_dock_space(
+    launcher: &gtk::ApplicationWindow,
+    monitor: &gdk::Monitor,
+    dock: &gtk::Box,
+    standalone: Option<&gtk::Window>,
+    bottom_margin: i32,
+) {
+    // A fullscreen layer surface cannot reserve just the bottom edge.
+    let reservation = gtk::Window::builder()
+        .default_width(1)
+        .default_height(1)
+        .opacity(0.0)
+        .build();
+    reservation.init_layer_shell();
+    reservation.set_namespace(Some("launcher-dock-reservation"));
+    reservation.set_monitor(Some(monitor));
+    // Keep the reservation on the panel layer, separate from the overlay dock.
+    reservation.set_layer(Layer::Top);
+    reservation.set_anchor(Edge::Bottom, true);
+    reservation.set_keyboard_mode(KeyboardMode::None);
+    reservation.connect_realize(|window| {
+        if let Some(surface) = window.surface() {
+            surface.set_input_region(&gtk::cairo::Region::create());
+        }
+    });
+    reservation.connect_map(|window| {
+        debug(format_args!(
+            "reservation surface mapped: output={:?} zone={}",
+            window.monitor().and_then(|monitor| monitor.connector()),
+            window.exclusive_zone()
+        ));
+    });
+
+    debug(format_args!(
+        "reservation requested: output={:?} standalone={:?}",
+        monitor.connector(),
+        standalone.map(|window| (
+            window.is_mapped(),
+            window.monitor().and_then(|monitor| monitor.connector()),
+            window.height(),
+            window.exclusive_zone(),
+        ))
+    ));
+    let initial_height = standalone
+        .map(|window| window.height())
+        .filter(|height| *height > 0)
+        .unwrap_or(118);
+    let reserved_height = Cell::new(initial_height);
+    reservation.set_exclusive_zone(initial_height + bottom_margin);
+    launcher.connect_map({
+        let reservation = reservation.clone();
+        let standalone = standalone.map(|window| window.downgrade());
+        move |_| {
+            if let Some(window) = standalone.as_ref().and_then(glib::WeakRef::upgrade) {
+                window.set_visible(false);
+                debug(format_args!("standalone dock hidden for the launcher"));
+            }
+            reservation.present();
+        }
+    });
+    launcher.connect_unmap({
+        let reservation = reservation.clone();
+        let standalone = standalone.map(|window| window.downgrade());
+        move |_| {
+            reservation.set_visible(false);
+            if let Some(window) = standalone.as_ref().and_then(glib::WeakRef::upgrade) {
+                if window.application().is_some() {
+                    window.set_visible(true);
+                }
+            }
+            debug(format_args!("launcher unmapped; dock reservation released"));
+        }
+    });
+    launcher.connect_destroy({
+        let reservation = reservation.clone();
+        move |_| reservation.destroy()
+    });
+    let dock = dock.downgrade();
+    launcher.connect_realize(move |launcher| {
+        let Some(clock) = launcher.frame_clock() else {
+            return;
+        };
+        let dock = dock.clone();
+        let reservation = reservation.clone();
+        let reserved_height = reserved_height.clone();
+        let handler = clock.connect_local("layout", true, move |_| {
+            if let Some(dock) = dock.upgrade().filter(|dock| dock.is_mapped()) {
+                let height = dock.height();
+                if height > 0 && reserved_height.replace(height) != height {
+                    reservation.set_exclusive_zone(height + bottom_margin);
+                }
+            }
+            None
+        });
+        let handler = RefCell::new(Some(handler));
+        launcher.connect_unrealize(move |_| {
+            if let Some(handler) = handler.take() {
+                clock.disconnect(handler);
+            }
+        });
+    });
+}
+
 fn build_launcher(
     app: &gtk::Application,
     monitor: &gdk::Monitor,
@@ -787,7 +890,14 @@ fn build_launcher(
         .margin_end(18)
         .width_request(1020.min(geometry.width() - 36))
         .build();
-    let dock = dock::widget(&window, ApplicationsButton::Hide);
+    let standalone = dock::standalone(app)
+        .filter(|window| window.is_mapped() && window.monitor().as_ref() == Some(monitor));
+    let mode = if standalone.is_some() {
+        dock::Mode::Standalone
+    } else {
+        dock::Mode::Overview
+    };
+    let dock = dock::widget(&window, ApplicationsButton::Hide, mode);
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
     let workspaces = crate::workspace_preview::build(&window, monitor, overview);
@@ -810,6 +920,13 @@ fn build_launcher(
     app_pages.append(&launcher.dots);
     container.append(&app_pages);
     container.append(&dock);
+    reserve_dock_space(
+        &window,
+        monitor,
+        &dock,
+        standalone.as_ref(),
+        container.margin_bottom(),
+    );
     if hot_corner {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&container));
@@ -902,7 +1019,18 @@ async fn close_panel_popups() {
     }
 }
 
-pub fn launch() -> Result<(), String> {
+pub fn launch(dock: &gtk::ApplicationWindow) -> Result<(), String> {
+    if let Some(app) = dock.application().filter(|app| app.has_action(ACTION)) {
+        if let Some(launcher) = window(&app) {
+            launcher.close();
+            return Ok(());
+        }
+        if let Some(monitor) = dock.monitor() {
+            build(&app, &monitor, "", false);
+            return Ok(());
+        }
+    }
+
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     gio::Subprocess::newv(
         &[
