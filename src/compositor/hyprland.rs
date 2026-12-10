@@ -23,7 +23,7 @@ pub(super) struct Hyprland {
 
 #[derive(Deserialize)]
 struct HyprWorkspace {
-    id: i64,
+    id: Option<i64>,
     name: String,
     monitor: String,
 }
@@ -31,7 +31,7 @@ struct HyprWorkspace {
 #[derive(Deserialize)]
 struct WorkspaceRef {
     #[serde(default)]
-    id: i64,
+    id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -258,13 +258,14 @@ impl Hyprland {
         let workspaces: Vec<HyprWorkspace> = self.query("j/workspaces")?;
         let workspace = workspaces
             .into_iter()
-            .find(|workspace| workspace.id as u64 == id.0)
+            .find(|workspace| workspace.id == Some(id.0 as i64))
             .ok_or_else(|| ipc_error("This workspace no longer exists"))?;
-        if (-99..=-2).contains(&workspace.id) {
+        let workspace_id = workspace.id.expect("workspace matched by id");
+        if (-99..=-2).contains(&workspace_id) {
             return Err(unsupported("changing special workspaces"));
         }
-        if workspace.id > 0 {
-            return Ok(workspace.id.to_string());
+        if workspace_id > 0 {
+            return Ok(workspace_id.to_string());
         }
         if workspace.name.contains(',') || workspace.name.chars().any(char::is_control) {
             return Err(ipc_error("The workspace name cannot be used as a selector"));
@@ -298,22 +299,30 @@ impl Compositor for Hyprland {
         let monitors: Vec<Monitor> = self.query("j/monitors")?;
         Ok(workspaces
             .into_iter()
-            .filter(|workspace| !(-99..=-2).contains(&workspace.id))
-            .map(|workspace| Workspace {
-                id: WorkspaceId(workspace.id as u64),
-                idx: u64::try_from(workspace.id).unwrap_or(u64::MAX),
-                name: Some(workspace.name),
-                output: Some(workspace.monitor),
-                is_active: monitors
-                    .iter()
-                    .any(|m| m.active_workspace.id == workspace.id),
-                is_focused: monitors.iter().any(|m| {
-                    m.focused
-                        && m.special_workspace.id == 0
-                        && m.active_workspace.id == workspace.id
-                }),
-                is_urgent: false,
-                can_clear_name: false,
+            .filter_map(|workspace| {
+                let id = workspace.id?;
+                if (-99..=-2).contains(&id) {
+                    return None;
+                }
+                Some(Workspace {
+                    id: WorkspaceId(id as u64),
+                    idx: u64::try_from(id).unwrap_or(u64::MAX),
+                    name: Some(workspace.name),
+                    output: Some(workspace.monitor),
+                    is_active: monitors
+                        .iter()
+                        .any(|monitor| monitor.active_workspace.id == Some(id)),
+                    is_focused: monitors.iter().any(|monitor| {
+                        monitor.focused
+                            && monitor
+                                .special_workspace
+                                .id
+                                .is_none_or(|special_id| special_id == 0)
+                            && monitor.active_workspace.id == Some(id)
+                    }),
+                    is_urgent: false,
+                    can_clear_name: false,
+                })
             })
             .collect())
     }
@@ -331,8 +340,11 @@ impl Compositor for Hyprland {
                 let id = window_id(&client.address)?;
                 Some(Window {
                     id,
-                    workspace_id: (!(-99..=-2).contains(&client.workspace.id))
-                        .then_some(WorkspaceId(client.workspace.id as u64)),
+                    workspace_id: client
+                        .workspace
+                        .id
+                        .filter(|workspace| !(-99..=-2).contains(workspace))
+                        .map(|workspace| WorkspaceId(workspace as u64)),
                     app_id: (!client.class.is_empty()).then_some(client.class),
                     title: Some(client.title),
                     pid: u32::try_from(client.pid).ok().filter(|&pid| pid > 0),
@@ -593,12 +605,12 @@ mod tests {
             for (request, reply) in [
                 (
                     "j/clients",
-                    r#"[{"address":"0xabc","workspace":{"id":-1337},"mapped":true,"class":"demo","title":"Demo","pid":42}]"#,
+                    r#"[{"address":"0xabc","workspace":{"id":-1337},"mapped":true,"class":"demo","title":"Demo","pid":42},{"address":"0xdef","workspace":{"address":"special:magic","type":"special","name":"special:magic"},"mapped":true,"class":"scratch","title":"Scratch","pid":43}]"#,
                 ),
                 ("j/activewindow", r#"{"address":"0xabc"}"#),
                 (
                     "j/workspaces",
-                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"}]"#,
+                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"},{"name":"special:magic","monitor":"DP-1"}]"#,
                 ),
                 (
                     "j/monitors",
@@ -611,7 +623,7 @@ mod tests {
                 ("/dispatch focuswindow address:0xabc", "ok"),
                 (
                     "j/workspaces",
-                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"}]"#,
+                    r#"[{"id":-1337,"name":"notes","monitor":"DP-1"},{"name":"special:magic","monitor":"DP-1"}]"#,
                 ),
                 (
                     r#"/eval return hl.dispatch(hl.dsp.window.move({ workspace = "name:notes", window = "address:0xabc", follow = false }))"#,
@@ -634,9 +646,11 @@ mod tests {
         });
         let windows = backend.windows().unwrap();
         let workspaces = backend.workspaces().unwrap();
+        assert_eq!(workspaces.len(), 1);
         assert!(workspaces[0].is_focused);
         assert!(windows[0].is_focused);
         assert_eq!(windows[0].workspace_id, Some(workspaces[0].id));
+        assert_eq!(windows[1].workspace_id, None);
         backend.execute(Action::FocusWindow(windows[0].id)).unwrap();
         backend
             .execute(Action::MoveWindowToWorkspace(
