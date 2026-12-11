@@ -116,11 +116,16 @@ fn capture(
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
         let action = match key {
-            gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => Action::CloseOverview,
+            // The overview surface owns keyboard focus, so dispatch navigation to Niri.
             gdk::Key::Left | gdk::Key::KP_Left => Action::FocusColumnLeft,
             gdk::Key::Right | gdk::Key::KP_Right => Action::FocusColumnRight,
-            gdk::Key::Up | gdk::Key::KP_Up => Action::PreviousWorkspace,
-            gdk::Key::Down | gdk::Key::KP_Down => Action::NextWorkspace,
+            gdk::Key::Up | gdk::Key::KP_Up | gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
+                Action::PreviousWorkspace
+            }
+            gdk::Key::Down | gdk::Key::KP_Down | gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
+                Action::NextWorkspace
+            }
+            gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => Action::CloseOverview,
             _ => {
                 if let (Some(ch), Some(app)) = (typing_key(key, modifiers), weak_app.upgrade()) {
                     open_launcher(&app, &target, ch.encode_utf8(&mut [0; 4]));

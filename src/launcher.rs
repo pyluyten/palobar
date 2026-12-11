@@ -821,28 +821,6 @@ fn build_launcher(
             }
         }
     });
-    let search_keys = gtk::EventControllerKey::new();
-    let weak = Rc::downgrade(&launcher);
-    search_keys.connect_key_pressed(move |controller, key, _, _| {
-        if matches!(key, gdk::Key::Down | gdk::Key::KP_Down) {
-            if let Some(launcher) = weak.upgrade() {
-                if let Some(entry) = controller.widget().and_downcast::<gtk::Entry>() {
-                    if launcher.cancel_filter() {
-                        launcher.filter(&entry.text());
-                    }
-                }
-                let grid = &launcher.grids[launcher.active_grid.get()];
-                if let Some(first) = grid.tiles.first().filter(|tile| tile.index.get().is_some()) {
-                    grid.root.select_child(&first.child);
-                    first.child.grab_focus();
-                    return glib::Propagation::Stop;
-                }
-            }
-        }
-        glib::Propagation::Proceed
-    });
-    search.add_controller(search_keys);
-
     for (button, forward) in [(&launcher.previous, false), (&launcher.next, true)] {
         let weak = Rc::downgrade(&launcher);
         button.connect_clicked(move |_| {
@@ -971,20 +949,96 @@ fn build_launcher(
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(move |_, key, _, _| {
-        match key {
-            gdk::Key::Escape => {
-                if let Some(window) = launcher.window.upgrade() {
-                    window.close();
+    let search_ref = search.downgrade();
+    keys.connect_key_pressed(move |_, key, _, modifiers| {
+        use gdk::{Key, ModifierType};
+        if key == Key::Escape {
+            if let Some(window) = launcher.window.upgrade() {
+                window.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        if modifiers.intersects(
+            ModifierType::SHIFT_MASK
+                | ModifierType::CONTROL_MASK
+                | ModifierType::ALT_MASK
+                | ModifierType::SUPER_MASK
+                | ModifierType::META_MASK
+                | ModifierType::HYPER_MASK,
+        ) {
+            return glib::Propagation::Proceed;
+        }
+
+        let (Some(window), Some(search)) = (launcher.window.upgrade(), search_ref.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        let focus = gtk::prelude::GtkWindowExt::focus(&window);
+        let in_search = focus.as_ref().is_some_and(|widget| {
+            widget == search.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&search)
+        });
+        let grid = &launcher.grids[launcher.active_grid.get()];
+        let in_grid = focus
+            .as_ref()
+            .is_some_and(|widget| widget.is_ancestor(&grid.root));
+        if !in_search && !in_grid && focus.is_some_and(|widget| widget.is::<gtk::Editable>()) {
+            return glib::Propagation::Proceed;
+        }
+
+        if !matches!(
+            key,
+            Key::Left
+                | Key::KP_Left
+                | Key::Right
+                | Key::KP_Right
+                | Key::Up
+                | Key::KP_Up
+                | Key::Down
+                | Key::KP_Down
+                | Key::Page_Up
+                | Key::KP_Page_Up
+                | Key::Page_Down
+                | Key::KP_Page_Down
+        ) {
+            return glib::Propagation::Proceed;
+        }
+        if launcher.cancel_filter() {
+            launcher.filter(&search.text());
+        }
+        let grid = &launcher.grids[launcher.active_grid.get()];
+        let current = if in_grid {
+            grid.root
+                .selected_children()
+                .first()
+                .map(|child| child.index() as usize)
+        } else {
+            None
+        };
+        let columns = columns as usize;
+        let target = match key {
+            Key::Page_Up | Key::KP_Page_Up | Key::Page_Down | Key::KP_Page_Down => {
+                if !launcher.step(matches!(key, Key::Page_Down | Key::KP_Page_Down)) {
+                    return glib::Propagation::Stop;
                 }
+                Some(0)
             }
-            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
-                launcher.step(true);
-            }
-            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
-                launcher.step(false);
-            }
-            _ => return glib::Propagation::Proceed,
+            _ if current.is_none() => Some(0),
+            Key::Left | Key::KP_Left => current
+                .filter(|index| index % columns != 0)
+                .map(|index| index - 1),
+            Key::Right | Key::KP_Right => current
+                .filter(|index| (index + 1) % columns != 0)
+                .map(|index| index + 1),
+            Key::Up | Key::KP_Up => current.and_then(|index| index.checked_sub(columns)),
+            Key::Down | Key::KP_Down => current.map(|index| index + columns),
+            _ => None,
+        };
+        let grid = &launcher.grids[launcher.active_grid.get()];
+        if let Some(tile) = target
+            .and_then(|index| grid.tiles.get(index))
+            .filter(|tile| tile.index.get().is_some())
+        {
+            grid.root.select_child(&tile.child);
+            tile.child.grab_focus();
         }
         glib::Propagation::Stop
     });
