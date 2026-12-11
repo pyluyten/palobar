@@ -2,7 +2,9 @@ use super::label;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 pub(super) fn status<F, Check>(owner: &gtk::Box, check: Check) -> gtk::Label
@@ -245,7 +247,14 @@ fn portals_page(page: &gtk::Box) {
             ) else {
                 return "Could not check desktop portals on the session bus.".into();
             };
-            portal_status(&running, &activatable)
+            let pid = portal_pid().await;
+            gio::spawn_blocking(move || {
+                let (preferences, preferred_names) = preferred_portals(pid, &running, &activatable);
+                let services = portal_status(&running, &activatable, &preferred_names);
+                format!("{preferences}\n\n{services}").trim_end().to_owned()
+            })
+            .await
+            .unwrap_or_else(|_| "Could not read desktop portal preferences.".into())
         },
         gtk::Label::set_markup,
     );
@@ -476,28 +485,226 @@ async fn systemd_user_environment() -> Result<Vec<String>, glib::Error> {
     })
 }
 
+async fn portal_pid() -> Option<u32> {
+    let bus = gio::bus_get_future(gio::BusType::Session).await.ok()?;
+    let reply = bus
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&("org.freedesktop.portal.Desktop",).to_variant()),
+            Some(glib::VariantTy::new("(u)").unwrap()),
+            gio::DBusCallFlags::NO_AUTO_START,
+            2000,
+        )
+        .await
+        .ok()?;
+    Some(reply.child_get(0))
+}
+
+fn preferred_portals(
+    pid: Option<u32>,
+    running: &[String],
+    activatable: &[String],
+) -> (String, HashSet<String>) {
+    let environment = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/environ")).ok());
+    let var = |key: &str| match &environment {
+        Some(bytes) => bytes.split(|byte| *byte == 0).find_map(|entry| {
+            let value = entry.strip_prefix(key.as_bytes())?.strip_prefix(b"=")?;
+            std::str::from_utf8(value).ok().map(str::to_owned)
+        }),
+        None => std::env::var(key).ok(),
+    };
+    let dirs = |key: &str, fallback: &str| {
+        std::env::split_paths(
+            &var(key)
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| fallback.into()),
+        )
+        .filter(|path| path.is_absolute())
+        .collect::<Vec<_>>()
+    };
+    let home_dir = |key: &str, suffix: &str| {
+        var(key)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| {
+                var("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(glib::home_dir)
+                    .join(suffix)
+            })
+    };
+    let desktop = var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let filenames: Vec<_> = desktop
+        .split(':')
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .map(|name| format!("{}-portals.conf", name.to_ascii_lowercase()))
+        .chain(std::iter::once("portals.conf".into()))
+        .collect();
+    let data_dirs = dirs("XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+    let config_dirs = std::iter::once(home_dir("XDG_CONFIG_HOME", ".config"))
+        .chain(dirs("XDG_CONFIG_DIRS", "/etc/xdg"))
+        .chain([
+            PathBuf::from("/etc"),
+            home_dir("XDG_DATA_HOME", ".local/share"),
+        ])
+        .chain(data_dirs.iter().cloned())
+        .chain([PathBuf::from("/usr/share")]);
+    let source = if environment.is_some() {
+        "Desktop Portal service environment"
+    } else {
+        "Palobar environment (Desktop Portal environment unavailable)"
+    };
+    let mut entries = vec![format!(
+        "<b>Preferred Portals</b>\n<i>Configured preferences · {source}</i>\nDesktop: {}",
+        glib::markup_escape_text(if desktop.is_empty() {
+            "Not set"
+        } else {
+            &desktop
+        }),
+    )];
+    let mut preferred_names = HashSet::new();
+    let path = config_dirs
+        .flat_map(|directory| {
+            filenames
+                .iter()
+                .map(move |name| directory.join("xdg-desktop-portal").join(name))
+        })
+        .find(|path| path.is_file());
+    let Some(path) = path else {
+        entries.push("No portal configuration file found.".into());
+        return (entries.join("\n\n"), preferred_names);
+    };
+    entries.push(format!(
+        "Configuration: {}",
+        glib::markup_escape_text(&path.to_string_lossy())
+    ));
+    let config = glib::KeyFile::new();
+    if let Err(error) = config.load_from_file(&path, glib::KeyFileFlags::NONE) {
+        entries.push(format!(
+            "Could not read preferences. {}",
+            glib::markup_escape_text(&error.to_string())
+        ));
+        return (entries.join("\n\n"), preferred_names);
+    }
+
+    let backend_dirs = match var("XDG_DESKTOP_PORTAL_DIR") {
+        Some(value) if !value.is_empty() => dirs("XDG_DESKTOP_PORTAL_DIR", ""),
+        _ => data_dirs
+            .into_iter()
+            .chain([PathBuf::from("/usr/share")])
+            .map(|path| path.join("xdg-desktop-portal/portals"))
+            .collect(),
+    };
+    let mut interfaces = BTreeMap::new();
+    for key in config.keys("preferred").into_iter().flatten() {
+        if key.as_str() == "default" || key.starts_with("org.freedesktop.impl.portal.") {
+            if let Ok(backends) = config.string_list("preferred", key.as_str()) {
+                interfaces.insert(
+                    key.to_string(),
+                    backends
+                        .iter()
+                        .map(|backend| backend.to_string())
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    if interfaces.is_empty() {
+        entries.push("No preferred backends are listed in this file.".into());
+    }
+    for (interface, backends) in interfaces {
+        let title = interface
+            .strip_prefix("org.freedesktop.impl.portal.")
+            .unwrap_or("Default");
+        let mut lines = vec![format!("<b>{}</b>", glib::markup_escape_text(title))];
+        for backend in backends
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+        {
+            match backend {
+                "none" => lines.push("none · Disabled".into()),
+                "*" => lines.push("* · First matching backend".into()),
+                id => {
+                    let descriptor = glib::KeyFile::new();
+                    let name = (!id.contains('/'))
+                        .then(|| {
+                            backend_dirs.iter().find_map(|directory| {
+                                descriptor
+                                    .load_from_file(
+                                        directory.join(format!("{id}.portal")),
+                                        glib::KeyFileFlags::NONE,
+                                    )
+                                    .ok()?;
+                                descriptor
+                                    .string("portal", "DBusName")
+                                    .ok()
+                                    .map(|name| name.to_string())
+                            })
+                        })
+                        .flatten();
+                    if let Some(name) = name {
+                        let state = if running.contains(&name) {
+                            "Running"
+                        } else if activatable.contains(&name) {
+                            "Available; not running"
+                        } else {
+                            "Not running"
+                        };
+                        lines.push(format!(
+                            "{} → {}",
+                            glib::markup_escape_text(id),
+                            portal_entry(&name, state)
+                        ));
+                        preferred_names.insert(name);
+                    } else {
+                        lines.push(format!(
+                            "{} · Backend descriptor unavailable",
+                            glib::markup_escape_text(id)
+                        ));
+                    }
+                }
+            }
+        }
+        entries.push(lines.join("\n"));
+    }
+    (entries.join("\n\n"), preferred_names)
+}
+
 fn is_portal_name(name: &str) -> bool {
     name != "org.freedesktop.portal.IBus"
         && (name.starts_with("org.freedesktop.portal.")
             || name.starts_with("org.freedesktop.impl.portal."))
 }
 
-fn portal_status(running: &[String], activatable: &[String]) -> String {
-    let mut running: Vec<_> = running.iter().filter(|name| is_portal_name(name)).collect();
+fn portal_status(
+    running: &[String],
+    activatable: &[String],
+    preferred: &HashSet<String>,
+) -> String {
+    let other_portal = |name: &&String| is_portal_name(name) && !preferred.contains(*name);
+    let mut running: Vec<_> = running.iter().filter(other_portal).collect();
     let mut available: Vec<_> = activatable
         .iter()
-        .filter(|name| is_portal_name(name))
+        .filter(other_portal)
         .filter(|name| !running.contains(name))
         .collect();
     running.sort_unstable();
     available.sort_unstable();
     if running.is_empty() && available.is_empty() {
-        return "No desktop portal services are running or available to activate.".into();
+        return if preferred.is_empty() {
+            "No desktop portal services are running or available to activate.".into()
+        } else {
+            String::new()
+        };
     }
     let mut sections = Vec::new();
     if !running.is_empty() {
         sections.push(format!(
-            "<b>Running</b>\n\n{}",
+            "<b>Running Portals</b>\n\n{}",
             running
                 .iter()
                 .map(|name| portal_entry(name, "Running"))
@@ -829,8 +1036,8 @@ mod tests {
             "org.example.Unrelated".to_owned(),
             "org.freedesktop.portal.IBus".to_owned(),
         ];
-        let output = portal_status(&running, &activatable);
-        assert!(output.contains("<b>Running</b>\n\n"));
+        let output = portal_status(&running, &activatable, &Default::default());
+        assert!(output.contains("<b>Running Portals</b>\n\n"));
         assert!(output.contains("<b>Available to start</b>"));
         assert!(output.contains("GTK Portal Backend · Available; not running"));
         assert!(output.contains("D-Bus can activate them on demand.</i>"));
@@ -842,7 +1049,7 @@ mod tests {
     #[test]
     fn portal_status_explains_when_no_portal_is_active_or_activatable() {
         assert_eq!(
-            portal_status(&[], &[]),
+            portal_status(&[], &[], &Default::default()),
             "No desktop portal services are running or available to activate."
         );
     }
