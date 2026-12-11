@@ -1,36 +1,36 @@
 TODO
+
 ____
 
 ## about desktop
 
 * Top Panel
-    - [x] notification tray
-        - [x] notification stacking
-    - [x] media player
-    - [x] workspace button
-    - [x] clipboard+
-    - [x] battery
-    - [x] power profile
-    - [x] dark, light
-    - [ ] night mode - meh! not science
-    - [ ] vpn
-    - [x] screenshot (region)
-    - [x] bluetooth
-    - [x] add a command to toggle panel?
-    - [x] cpu ram applet
+  - [x] notification tray
+    - [x] notification stacking
+  - [x] media player
+  - [x] workspace button
+  - [x] clipboard+
+  - [x] battery
+  - [x] power profile
+  - [x] dark, light
+  - [ ] night mode - meh! not science
+  - [ ] vpn
+  - [x] screenshot (region)
+  - [x] bluetooth
+  - [x] add a command to toggle panel?
+  - [x] cpu ram applet
 * Launcher
-    - [x] text entry
-    - [x] dock
-        + [x] add a command to toggle dock
-    - [x] pages
+  - [x] text entry
+  - [x] dock
+    + [x] add a command to toggle dock
+  - [x] pages
 * [x] Command launcher
-    - [x] command launcher history edition for V1 (text..)
+  - [x] command launcher history edition for V1 (text..)
 * [ ] animations ? = UI feedback
-    - [ ] hot corner
-    - [x] dock
-    - [x] launcher
-    - ? gnome also animates workspace change but then it is a duplicate?
-
+  - [x] hot corner
+  - [x] dock
+  - [x] launcher
+  - ? gnome also animates workspace change but then it is a duplicate?
 
 ## about settings
 
@@ -47,8 +47,8 @@ ____
 | multi task        | ☑ Done, in a sense...                        |
 | appearance        | ☑ Done                                       |
 | notification      | per app like gnome?                          |
-| research          | tracker? app data ? |
-| accounts          | todo, or not                                |
+| research          | tracker? app data ?                          |
+| accounts          | todo, or not                                 |
 | share             | todo                                         |
 | wellbeing         | todo                                         |
 | mouse             | ☑ Done for v1.                               |
@@ -82,13 +82,12 @@ More settings from "tweaks"
 - [ ] Be easy to install
 
 - [ ] Later - Plugins
-    -  [ ] would be nice to be able to activate or not some applets
-        + [x] enable/disable QS, panel applets
-        + [ ] waybar scripts
-    -  [ ] drop some custom css
-        + [x] css principle
-        + [ ] rationalize css to make it easier 
+
+  - [ ] would be nice to be able to activate or not some applets
+    + [x] enable/disable QS, panel applets
+    + [ ] waybar scripts
+  - [ ] drop some custom css
+    + [x] css principle
+    + [ ] rationalize css to make it easier
 
 - [x] Rewrite from gjs astal
-
-
