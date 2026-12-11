@@ -107,7 +107,9 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
 
     for (id, title, icon) in [
         ("compositor", "Window Manager", "window-new-symbolic"),
-        ("shell", "Shell (Palobar)", "open-menu-symbolic"),
+        ("overview", "Overview", "view-grid-symbolic"),
+        ("dock", "Dock", "view-restore-symbolic"),
+        ("panel", "Panel", "open-menu-symbolic"),
     ] {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.append(&gtk::Image::from_icon_name(icon));
@@ -118,7 +120,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
         let button = gtk::Button::builder().child(&row).build();
         button.add_css_class("flat");
         button.add_css_class("prefs-row");
-        if id == "shell" {
+        if id == "panel" {
             button.add_css_class("last");
         }
         let weak = stack.downgrade();
@@ -146,7 +148,11 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
             compositor_settings(&page, window);
             stack.add_named(&page, Some(id));
         } else {
-            shell_settings(&page);
+            match id {
+                "overview" => overview_settings(&page),
+                "dock" => dock_setting(&page),
+                _ => panel_settings(&page),
+            }
             let scroll = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .child(&page)
@@ -158,23 +164,39 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
     stack
 }
 
-fn shell_settings(page: &gtk::Box) {
-    dock_setting(page);
+fn overview_settings(page: &gtk::Box) {
     let (overview_row, overview) = panel_switch("Manage Overview", true);
     overview_row.add_css_class("prefs-group");
-    overview.set_tooltip_text(Some("Show Palobar’s overlay in the compositor overview."));
     page.append(&overview_row);
-    page.append(&label("Panel", "prefs-group-title"));
+    page.append(&label(
+        "On Niri, shows Palobar’s dock and search field in the compositor overview.",
+        "prefs-muted",
+    ));
+
+    let (corner_row, corner) = panel_switch("Hot Corner", true);
+    corner_row.add_css_class("prefs-group");
+    page.append(&corner_row);
+    page.append(&label(
+        "On compositors without a built-in hot corner, move the pointer to the top-left corner to toggle the application launcher.",
+        "prefs-muted",
+    ));
+    bind_panel_switches(
+        page,
+        vec![
+            ("overviewEnabled", false, overview),
+            (crate::bar::HOT_CORNER_KEY, false, corner),
+        ],
+    );
+}
+
+fn panel_settings(page: &gtk::Box) {
     let options = gtk::Box::new(gtk::Orientation::Vertical, 0);
     options.add_css_class("prefs-group");
     let (main_row, main) = panel_switch("Keep Panel Visible", true);
     main_row.add_css_class("prefs-group");
     main_row.set_margin_bottom(4);
     page.append(&main_row);
-    let mut switches = vec![
-        ("visible", false, main.clone()),
-        ("overviewEnabled", false, overview),
-    ];
+    let mut switches = vec![("visible", false, main.clone())];
     for (key, title) in crate::bar::PANEL_APPLETS {
         let (row, toggle) = panel_switch(title, false);
         options.append(&row);
@@ -195,21 +217,17 @@ fn shell_settings(page: &gtk::Box) {
         switches.push((key, true, toggle));
     }
     page.append(&options);
-    let (corner_row, corner) = panel_switch("Top-Left Launcher Hot Corner", true);
-    corner_row.add_css_class("prefs-group");
-    corner.set_tooltip_text(Some(
-        "Open the application launcher when the pointer enters the top-left corner.",
-    ));
-    page.append(&corner_row);
-    switches.push((crate::bar::HOT_CORNER_KEY, false, corner));
-    let status = label("", "error");
-    status.set_visible(false);
-    page.append(&status);
-
     main.bind_property("active", &options, "sensitive")
         .sync_create()
         .build();
+    bind_panel_switches(page, switches);
     system_monitor_setting(page);
+}
+
+fn bind_panel_switches(page: &gtk::Box, switches: Vec<(&'static str, bool, gtk::Switch)>) {
+    let status = label("", "error");
+    status.set_visible(false);
+    page.append(&status);
 
     let syncing = Rc::new(Cell::new(false));
     let directory = glib::user_config_dir().join("palobar");
