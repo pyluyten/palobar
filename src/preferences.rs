@@ -957,9 +957,36 @@ fn keep_before(deadline: i64) -> bool {
     true
 }
 
+const PREFERENCES_APP_ID: &str = "io.Palobar.Preferences";
+
 fn build(app: &gtk::Application) {
-    if let Some(window) = app.windows().first() {
+    if let Some(window) = app
+        .windows()
+        .into_iter()
+        .find(|window| window.has_css_class("prefs-window"))
+    {
         window.present();
+        glib::spawn_future_local(async {
+            let result = crate::compositor::query(|backend| {
+                let windows = backend.windows()?;
+                let pid = std::process::id();
+                if let Some(window) = windows.iter().find(|window| {
+                    window.app_id.as_deref() == Some(PREFERENCES_APP_ID)
+                        && window.pid.is_none_or(|owner| owner == pid)
+                }) {
+                    if !window.is_focused {
+                        backend.execute(crate::compositor::Action::FocusWindow(window.id))?;
+                    }
+                }
+                Ok(())
+            })
+            .await;
+            if let Err(error) = result {
+                editor_debug(format_args!(
+                    "Could not focus settings through the compositor: {error}"
+                ));
+            }
+        });
         return;
     }
     let window = gtk::ApplicationWindow::builder()
@@ -1144,7 +1171,7 @@ fn follow_color_scheme(app: &gtk::Application) {
 
 pub fn run() -> glib::ExitCode {
     let app = gtk::Application::builder()
-        .application_id("io.Palobar.Preferences")
+        .application_id(PREFERENCES_APP_ID)
         .build();
     app.connect_startup(|app| {
         follow_color_scheme(app);
