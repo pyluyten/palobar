@@ -35,6 +35,7 @@
           ./Cargo.toml
           ./Cargo.lock
           ./Makefile
+          ./packaging/completions
           ./src
         ];
       };
@@ -54,7 +55,7 @@
       postInstall = ''
         install -Dm644 "${portalDescriptor}/share/xdg-desktop-portal/portals/palobar.portal" \
           "$out/share/xdg-desktop-portal/portals/palobar.portal"
-        make -f "$NIX_BUILD_TOP/$sourceRoot/Makefile" install-desktop BINDIR="$out/bin" DATADIR="$out/share"
+        make -C "$NIX_BUILD_TOP/$sourceRoot" install-desktop install-completions BINDIR="$out/bin" DATADIR="$out/share"
         install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/kdl.lang" "$out/share/palobar/language-specs/kdl.lang"
         install -Dm644 "$NIX_BUILD_TOP/$sourceRoot/assets/palobar-prefs.png" "$out/share/icons/hicolor/128x128/apps/io.Palobar.Preferences.png"
       '';

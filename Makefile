@@ -8,6 +8,8 @@ DBUSSERVICESDIR ?= $(DATADIR)/dbus-1/services
 PORTALSDIR ?= $(DATADIR)/xdg-desktop-portal/portals
 ICONDIR ?= $(DATADIR)/icons/hicolor/128x128/apps
 LANGUAGEDIR ?= $(DATADIR)/palobar/language-specs
+BASHCOMPLETIONDIR ?= $(DATADIR)/bash-completion/completions
+FISHCOMPLETIONDIR ?= $(DATADIR)/fish/vendor_completions.d
 PAMDIR ?= /etc/pam.d
 PAM_FLAVOR ?= auto
 PALOBAR_BIN = target/release/palobar
@@ -16,7 +18,7 @@ SHORTCUT_PORTAL = io.Palobar.ShortcutPortal
 
 .DEFAULT_GOAL := help
 
-.PHONY: all help build install install-desktop install-portal install-pam uninstall-pam uninstall clean
+.PHONY: all help build install install-desktop install-portal install-completions install-pam uninstall-pam uninstall clean
 
 all: build
 
@@ -42,6 +44,7 @@ install:
 	install -Dm644 assets/palobar-prefs.png "$(DESTDIR)$(ICONDIR)/io.Palobar.Preferences.png"
 	$(MAKE) install-desktop
 	$(MAKE) install-portal
+	$(MAKE) install-completions
 
 install-desktop:
 	install -d "$(DESTDIR)$(APPLICATIONSDIR)"
@@ -57,6 +60,10 @@ install-portal:
 	printf '%s\n' '[portal]' 'DBusName=$(SHORTCUT_PORTAL)' \
 		'Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;' \
 		> "$(DESTDIR)$(PORTALSDIR)/palobar.portal"
+
+install-completions:
+	install -Dm644 packaging/completions/palobar.bash "$(DESTDIR)$(BASHCOMPLETIONDIR)/palobar"
+	install -Dm644 packaging/completions/palobar.fish "$(DESTDIR)$(FISHCOMPLETIONDIR)/palobar.fish"
 
 install-pam:
 	@set -eu; \
@@ -101,6 +108,8 @@ uninstall:
 	rm -f "$(DESTDIR)$(APPLICATIONSDIR)/$(PREFS_DESKTOP)"
 	rm -f "$(DESTDIR)$(DBUSSERVICESDIR)/$(SHORTCUT_PORTAL).service"
 	rm -f "$(DESTDIR)$(PORTALSDIR)/palobar.portal"
+	rm -f "$(DESTDIR)$(BASHCOMPLETIONDIR)/palobar"
+	rm -f "$(DESTDIR)$(FISHCOMPLETIONDIR)/palobar.fish"
 
 clean:
 	$(CARGO) clean
