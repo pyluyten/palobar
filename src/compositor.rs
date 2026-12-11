@@ -128,6 +128,10 @@ pub(crate) enum Kind {
     Niri,
     Sway,
     Hyprland,
+    Mango,
+    Labwc,
+    Dwl,
+    Umbriel,
 }
 
 impl Kind {
@@ -136,8 +140,136 @@ impl Kind {
             Self::Niri => "Niri",
             Self::Sway => "Sway",
             Self::Hyprland => "Hyprland",
+            Self::Mango => "Mango",
+            Self::Labwc => "Labwc",
+            Self::Dwl => "dwl",
+            Self::Umbriel => "Umbriel",
         }
     }
+}
+
+/// Features provided by Palobar's native integrations. Wayland fallbacks are probed separately.
+#[derive(Clone, Copy)]
+pub(crate) enum Capability {
+    Version,
+    Configuration,
+    Workspaces,
+    RenameWorkspace,
+    ResetWorkspaceName,
+    Windows,
+    Outputs,
+    ConfigureOutputs,
+    OutputPower,
+    KeyboardLayouts,
+    CursorTheme,
+    ShortcutOverlay,
+    Screenshot,
+    Overview,
+    LogOut,
+}
+
+impl Capability {
+    pub(crate) const ALL: [Self; 15] = [
+        Self::Version,
+        Self::Configuration,
+        Self::Workspaces,
+        Self::RenameWorkspace,
+        Self::ResetWorkspaceName,
+        Self::Windows,
+        Self::Outputs,
+        Self::ConfigureOutputs,
+        Self::OutputPower,
+        Self::KeyboardLayouts,
+        Self::CursorTheme,
+        Self::ShortcutOverlay,
+        Self::Screenshot,
+        Self::Overview,
+        Self::LogOut,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Version => "Version",
+            Self::Configuration => "Read configuration",
+            Self::Workspaces => "List and switch workspaces",
+            Self::RenameWorkspace => "Rename workspaces",
+            Self::ResetWorkspaceName => "Reset workspace names",
+            Self::Windows => "List, focus, move and close windows",
+            Self::Outputs => "List outputs",
+            Self::ConfigureOutputs => "Live output configuration",
+            Self::OutputPower => "Display power",
+            Self::KeyboardLayouts => "List and switch keyboard layouts",
+            Self::CursorTheme => "Live cursor theme",
+            Self::ShortcutOverlay => "Keyboard shortcut overlay",
+            Self::Screenshot => "Native screenshot",
+            Self::Overview => "Overview integration",
+            Self::LogOut => "Log out",
+        }
+    }
+}
+
+impl Kind {
+    pub(crate) fn supports(self, feature: Capability) -> bool {
+        use Capability::*;
+        match self {
+            Self::Niri => !matches!(feature, CursorTheme),
+            Self::Sway => !matches!(
+                feature,
+                ResetWorkspaceName | ShortcutOverlay | Screenshot | Overview
+            ),
+            Self::Hyprland => matches!(
+                feature,
+                Version
+                    | Configuration
+                    | Workspaces
+                    | RenameWorkspace
+                    | Windows
+                    | Outputs
+                    | ConfigureOutputs
+                    | LogOut
+            ),
+            Self::Mango | Self::Labwc | Self::Dwl | Self::Umbriel => false,
+        }
+    }
+}
+
+fn detect_additional_signal() -> Option<Kind> {
+    if socket("UMBRIEL_SOCKET").is_some() {
+        return Some(Kind::Umbriel);
+    }
+    if std::env::var("LABWC_PID")
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .is_some_and(|pid| pid > 0)
+    {
+        return Some(Kind::Labwc);
+    }
+    if std::env::var_os("MANGO_INSTANCE_SIGNATURE").is_some_and(|value| !value.is_empty()) {
+        return Some(Kind::Mango);
+    }
+
+    None
+}
+
+fn detect_additional_desktop() -> Option<Kind> {
+    [
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_DESKTOP",
+        "DESKTOP_SESSION",
+    ]
+    .into_iter()
+    .filter_map(|name| std::env::var(name).ok())
+    .find_map(|value| {
+        value
+            .split(':')
+            .find_map(|name| match name.trim().to_ascii_lowercase().as_str() {
+                "mango" | "mangowm" => Some(Kind::Mango),
+                "labwc" => Some(Kind::Labwc),
+                "dwl" => Some(Kind::Dwl),
+                "umbriel" => Some(Kind::Umbriel),
+                _ => None,
+            })
+    })
 }
 
 pub(crate) fn sway_cursor_command(theme: &str, size: u32) -> Result<String> {
@@ -151,7 +283,7 @@ fn socket(variable: &str) -> Option<PathBuf> {
         .then_some(path)
 }
 
-fn detect() -> Option<(Kind, PathBuf)> {
+fn detect() -> Option<(Kind, Option<PathBuf>)> {
     let niri = socket("NIRI_SOCKET");
     let sway = socket("SWAYSOCK");
     let hyprland = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")
@@ -182,16 +314,21 @@ fn detect() -> Option<(Kind, PathBuf)> {
         .find_map(|name| {
             candidates.iter().find_map(|(kind, socket)| {
                 if kind.name().eq_ignore_ascii_case(name) {
-                    socket.clone().map(|socket| (*kind, socket))
+                    socket.clone().map(|socket| (*kind, Some(socket)))
                 } else {
                     None
                 }
             })
         })
         .or_else(|| {
+            detect_additional_signal()
+                .or_else(detect_additional_desktop)
+                .map(|kind| (kind, None))
+        })
+        .or_else(|| {
             candidates
                 .into_iter()
-                .find_map(|(kind, socket)| socket.map(|socket| (kind, socket)))
+                .find_map(|(kind, socket)| socket.map(|socket| (kind, Some(socket))))
         })
 }
 
@@ -254,12 +391,13 @@ pub(crate) trait Compositor: Send + Sync {
 
 pub(crate) fn active() -> Result<Box<dyn Compositor>> {
     match detect() {
-        Some((Kind::Niri, socket)) => Ok(Box::new(niri::Niri::new(socket))),
-        Some((Kind::Sway, socket)) => Ok(Box::new(sway::Sway::new(socket))),
-        Some((Kind::Hyprland, socket)) => Ok(Box::new(hyprland::Hyprland::new(socket))),
+        Some((Kind::Niri, Some(socket))) => Ok(Box::new(niri::Niri::new(socket))),
+        Some((Kind::Sway, Some(socket))) => Ok(Box::new(sway::Sway::new(socket))),
+        Some((Kind::Hyprland, Some(socket))) => Ok(Box::new(hyprland::Hyprland::new(socket))),
         None if std::path::Path::new("/.flatpak-info").is_file() => Err(Error::Request(
             "The compositor IPC socket is unavailable inside Flatpak. Run Palobar from a terminal outside Flatpak or from a compositor key binding.".into(),
         )),
+        Some((kind, _)) => Err(Error::Unsupported(kind, "native IPC integration")),
         None => Err(Error::Unavailable),
     }
 }
@@ -357,8 +495,8 @@ pub(crate) fn version() -> Option<String> {
         .ok()
         .filter(|version| !version.is_empty())
         .or_else(|| match detected_kind() {
-            Some(Kind::Sway | Kind::Hyprland) => None,
-            _ => niri::installed_version(),
+            Some(Kind::Niri) | None => niri::installed_version(),
+            Some(_) => None,
         })
 }
 

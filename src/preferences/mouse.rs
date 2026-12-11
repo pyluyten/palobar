@@ -248,6 +248,7 @@ pub(super) fn build() -> gtk::ScrolledWindow {
             Some(Kind::Sway) => "Apply the settings to the current Sway session. Copy the line into your Sway configuration to keep the settings across logins. Apps already running may need to be restarted.",
             Some(Kind::Niri) => "Copy the KDL block into your Niri configuration to apply the settings. Apps already running may need to be restarted.",
             Some(Kind::Hyprland) => "Cursor settings are not supported on Hyprland yet.",
+            Some(_) => "Live cursor settings are unavailable for this compositor.",
             None => "Connect to a supported compositor to see its cursor configuration syntax.",
         },
         "prefs-muted",

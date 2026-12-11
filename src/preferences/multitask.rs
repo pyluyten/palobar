@@ -424,6 +424,8 @@ fn compositor_settings(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     details.set_selectable(true);
     info.append(&support);
     info.append(&details);
+    let capabilities = label("", "prefs-muted");
+    info.append(&capabilities);
     page.append(&info);
     let checking = Rc::new(Cell::new(false));
     page.connect_map(move |_| {
@@ -433,18 +435,53 @@ fn compositor_settings(page: &gtk::Box, window: &gtk::ApplicationWindow) {
         let Some(kind) = compositor::detected_kind() else {
             support.set_text("No supported window manager detected.");
             details.set_text("");
+            capabilities.set_text("");
             return;
         };
-        support.set_text("Your window manager is supported.");
+        let supported = kind.supports(compositor::Capability::Version);
+        support.set_text(if supported {
+            "Your window manager is supported."
+        } else {
+            "Window manager detected. Native integration is pending."
+        });
+        let (available, unavailable): (Vec<_>, Vec<_>) = compositor::Capability::ALL
+            .into_iter()
+            .partition(|feature| kind.supports(*feature));
+        let names = |features: Vec<compositor::Capability>| {
+            features
+                .into_iter()
+                .map(compositor::Capability::label)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let available = names(available);
+        let unavailable = names(unavailable);
+        capabilities.set_text(&format!(
+            "Available through native integration: {}\nUnavailable through native integration: {}",
+            if available.is_empty() {
+                "None"
+            } else {
+                &available
+            },
+            if unavailable.is_empty() {
+                "None"
+            } else {
+                &unavailable
+            },
+        ));
         details.set_text(kind.name());
         checking.set(true);
         let checking = checking.clone();
         let details = details.downgrade();
         glib::spawn_future_local(async move {
-            let version = compositor::query(|backend| backend.version()).await;
+            let version = if supported {
+                compositor::query(|backend| backend.version()).await.ok()
+            } else {
+                None
+            };
             checking.set(false);
             if let Some(details) = details.upgrade() {
-                let version = version.ok().filter(|version| !version.is_empty());
+                let version = version.filter(|version| !version.is_empty());
                 details.set_text(&format!(
                     "Compositor    {}\nCompositor Version    {}",
                     kind.name(),
