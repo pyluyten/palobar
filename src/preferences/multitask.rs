@@ -97,7 +97,10 @@ fn dock_setting(page: &gtk::Box) {
 }
 
 pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
-    let stack = gtk::Stack::builder().vhomogeneous(false).build();
+    let stack = gtk::Stack::builder()
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .build();
     let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
     menu.add_css_class("prefs-group");
     let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -425,6 +428,7 @@ fn compositor_settings(page: &gtk::Box, window: &gtk::ApplicationWindow) {
     info.append(&support);
     info.append(&details);
     let capabilities = label("", "prefs-muted");
+    capabilities.set_max_width_chars(55);
     info.append(&capabilities);
     page.append(&info);
     let checking = Rc::new(Cell::new(false));
