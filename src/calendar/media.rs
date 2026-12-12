@@ -13,6 +13,8 @@ type Properties = HashMap<String, glib::Variant>;
 struct Player {
     name: String,
     identity: String,
+    desktop_entry: Option<String>,
+    art_url: Option<String>,
     title: String,
     artists: String,
     playing: bool,
@@ -53,6 +55,8 @@ async fn read_player(bus: &gio::DBusConnection, name: String) -> Option<Player> 
         identity: property::<String>(&root, "Identity")
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| name.trim_start_matches(PREFIX).to_owned()),
+        desktop_entry: property::<String>(&root, "DesktopEntry"),
+        art_url: property::<String>(&metadata, "mpris:artUrl").filter(|url| !url.is_empty()),
         name,
         title: property::<String>(&metadata, "xesam:title")
             .filter(|s| !s.is_empty())
@@ -94,20 +98,86 @@ async fn players(bus: &gio::DBusConnection) -> Option<Vec<Player>> {
 }
 
 fn player_widget(bus: &gio::DBusConnection, player: &Player) -> gtk::Box {
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     box_.add_css_class("date-media-card");
+    let details = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
     let title = super::label(&player.title, "date-media-title");
     title.set_tooltip_text(Some(&player.title));
-    box_.append(&title);
+    details.append(&title);
     let subtitle = if player.artists.is_empty() {
         player.identity.clone()
     } else {
         format!("{} · {}", player.artists, player.identity)
     };
-    box_.append(&super::label(&subtitle, "date-muted"));
+    let subtitle_label = super::label(&subtitle, "date-muted");
+    subtitle_label.set_tooltip_text(Some(&subtitle));
+    details.append(&subtitle_label);
+    let icon = gtk::Image::from_icon_name("multimedia-player-symbolic");
+    icon.set_pixel_size(16);
+    icon.set_size_request(36, 36);
+    icon.set_valign(gtk::Align::Center);
+    icon.set_tooltip_text(Some(&player.identity));
+    box_.append(&icon);
+    box_.append(&details);
+
+    let art_url = player.art_url.clone();
+    let desktop_entry = player.desktop_entry.clone();
+    let bus_id = player.name.trim_start_matches(PREFIX);
+    let player_id = bus_id.split('.').next().unwrap_or_default().to_owned();
+    let bus_id = bus_id.to_owned();
+    let icon = icon.downgrade();
+    glib::spawn_future_local(async move {
+        if let Some(url) = art_url {
+            if let Ok(stream) = gio::File::for_uri(&url)
+                .read_future(glib::Priority::DEFAULT)
+                .await
+            {
+                if let Ok(artwork) =
+                    gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 36, 36, true)
+                        .await
+                {
+                    if let Some(image) = icon.upgrade() {
+                        image.set_from_pixbuf(Some(&artwork));
+                    }
+                    return;
+                }
+            }
+        }
+        if icon.upgrade().is_none() {
+            return;
+        }
+        let result = gio::spawn_blocking(move || {
+            desktop_entry
+                .into_iter()
+                .chain([bus_id, player_id])
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+                .find_map(|id| {
+                    let desktop_id = if id.ends_with(".desktop") {
+                        id
+                    } else {
+                        format!("{id}.desktop")
+                    };
+                    gio::DesktopAppInfo::new(&desktop_id)?
+                        .icon()?
+                        .to_string()
+                        .map(|icon| icon.to_string())
+                })
+        })
+        .await;
+        if let (Ok(Some(name)), Some(image)) = (result, icon.upgrade()) {
+            if let Ok(icon) = gio::Icon::for_string(&name) {
+                image.set_from_gicon(&icon);
+            }
+        }
+    });
     let controls = gtk::Box::builder()
         .spacing(8)
-        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
         .build();
     let (action, tooltip, icon) = if player.playing {
         ("Pause", "Pause", "media-playback-pause-symbolic")

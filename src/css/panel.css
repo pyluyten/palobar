@@ -66,7 +66,7 @@ window.date-menu-window {
 }
 
 .date-menu-card {
-  min-height: 440px;
+  min-height: 490px;
   padding: 16px;
   border-radius: 18px;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -74,7 +74,7 @@ window.date-menu-window {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-.date-menu-feed { min-width: 340px; }
+.date-menu-feed { min-width: 400px; }
 .date-menu-calendar { min-width: 250px; }
 .date-menu-weekday, .date-muted { color: #bbb; }
 .date-menu-weekday { font-weight: 600; }
