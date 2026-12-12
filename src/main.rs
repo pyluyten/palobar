@@ -1,4 +1,5 @@
 mod animation;
+mod autostart;
 mod background;
 mod bar;
 mod calendar;

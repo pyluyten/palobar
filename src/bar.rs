@@ -574,6 +574,7 @@ pub fn run() -> gtk::glib::ExitCode {
             let _ = active_notifications.set(service.clone());
         }
         crate::session_services::start(app);
+        crate::autostart::start();
         crate::polkit_agent::start(app);
         if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
             crate::shortcut_portal::launch();

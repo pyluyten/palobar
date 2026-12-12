@@ -299,6 +299,227 @@ fn applications_menu_button(stack: &gtk::Stack, menu: &gtk::Box, id: &'static st
     menu.append(&button);
 }
 
+struct AutostartPage {
+    list: glib::WeakRef<gtk::Box>,
+    controls: glib::WeakRef<gtk::Box>,
+    status: glib::WeakRef<gtk::Label>,
+    names: BTreeMap<String, String>,
+    entries: std::cell::RefCell<Vec<crate::autostart::Entry>>,
+}
+
+impl AutostartPage {
+    fn update(self: &Rc<Self>, target: crate::autostart::Target, enabled: Option<bool>) {
+        if let Some(controls) = self.controls.upgrade() {
+            controls.set_sensitive(false);
+        }
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || crate::autostart::save(target, enabled)).await;
+            if let Some(status) = page.status.upgrade() {
+                match result {
+                    Ok(Ok(entries)) => {
+                        page.entries.replace(entries);
+                        status.set_text("");
+                    }
+                    Ok(Err(error)) => {
+                        status.set_text(&format!("Could not save Autostart. {error}"))
+                    }
+                    Err(_) => status.set_text("Could not save Autostart."),
+                }
+            }
+            if let Some(list) = page.list.upgrade() {
+                render_autostart(&list, &page);
+            }
+            if let Some(controls) = page.controls.upgrade() {
+                controls.set_sensitive(true);
+            }
+        });
+    }
+}
+
+fn render_autostart(list: &gtk::Box, page: &Rc<AutostartPage>) {
+    use crate::autostart::{Entry, Target};
+
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
+    let mut entries = page.entries.borrow().clone();
+    let cosmic = entries
+        .iter()
+        .position(|entry| entry.target == Target::CosmicSettings)
+        .map(|index| entries.remove(index))
+        .unwrap_or(Entry {
+            target: Target::CosmicSettings,
+            enabled: false,
+        });
+    entries.insert(0, cosmic);
+    let count = entries.len();
+    for (index, entry) in entries.into_iter().enumerate() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        row.add_css_class("prefs-row");
+        if index + 1 == count {
+            row.add_css_class("last");
+        }
+        let title = match &entry.target {
+            Target::CosmicSettings => "COSMIC Settings Daemon",
+            Target::Application(id) => page.names.get(id).map(String::as_str).unwrap_or(id),
+            Target::Command(command) => command,
+        };
+        let details = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        details.set_hexpand(true);
+        details.append(&label(title, "prefs-row-title"));
+        if entry.target == Target::CosmicSettings {
+            details.append(&label(
+                "Lets COSMIC apps follow theme changes. Requires cosmic-settings-daemon on PATH.",
+                "prefs-muted",
+            ));
+        }
+        row.append(&details);
+        let toggle = gtk::Switch::builder()
+            .active(entry.enabled)
+            .valign(gtk::Align::Center)
+            .build();
+        toggle.update_property(&[gtk::accessible::Property::Label(title)]);
+        let target = entry.target.clone();
+        let state = page.clone();
+        toggle.connect_active_notify(move |toggle| {
+            state.update(target.clone(), Some(toggle.is_active()))
+        });
+        row.append(&toggle);
+        if entry.target != Target::CosmicSettings {
+            let remove = gtk::Button::from_icon_name("user-trash-symbolic");
+            remove.set_tooltip_text(Some("Remove from Autostart"));
+            remove.update_property(&[gtk::accessible::Property::Label("Remove from Autostart")]);
+            let state = page.clone();
+            remove.connect_clicked(move |_| state.update(entry.target.clone(), None));
+            row.append(&remove);
+        }
+        list.append(&row);
+    }
+}
+
+fn autostart_page(page: &gtk::Box) {
+    use crate::autostart::{self, Target};
+
+    page.append(&label("Enabled entries start with Palobar.", "prefs-muted"));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    list.add_css_class("prefs-group");
+    page.append(&list);
+
+    let picker = gtk::ComboBoxText::new();
+    picker.append(None, "Choose an installed application");
+    picker.set_active(Some(0));
+    picker.set_hexpand(true);
+    let add_app = gtk::Button::with_label("Add Application");
+    let app_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    app_row.append(&picker);
+    app_row.append(&add_app);
+
+    let command = gtk::Entry::builder()
+        .placeholder_text("Command and arguments")
+        .hexpand(true)
+        .build();
+    command.update_property(&[gtk::accessible::Property::Label("Startup command")]);
+    let add_command = gtk::Button::with_label("Add Command");
+    let command_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    command_row.append(&command);
+    command_row.append(&add_command);
+
+    let controls = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    controls.append(&list);
+    controls.append(&app_row);
+    controls.append(&command_row);
+    controls.set_sensitive(false);
+    page.append(&controls);
+    let status = label("Loading startup applications…", "prefs-muted");
+    page.append(&status);
+
+    page.connect_map({
+        let loaded = Cell::new(false);
+        move |_| {
+            if loaded.replace(true) {
+                return;
+            }
+            let (list, picker, add_app, command, add_command, controls, status) = (
+                list.downgrade(),
+                picker.downgrade(),
+                add_app.downgrade(),
+                command.downgrade(),
+                add_command.downgrade(),
+                controls.downgrade(),
+                status.downgrade(),
+            );
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(|| {
+                    autostart::load().map(|entries| (entries, desktop_app_options()))
+                })
+                .await;
+                let (
+                    Some(list),
+                    Some(picker),
+                    Some(add_app),
+                    Some(command),
+                    Some(add_command),
+                    Some(controls),
+                    Some(status),
+                ) = (
+                    list.upgrade(),
+                    picker.upgrade(),
+                    add_app.upgrade(),
+                    command.upgrade(),
+                    add_command.upgrade(),
+                    controls.upgrade(),
+                    status.upgrade(),
+                )
+                else {
+                    return;
+                };
+                let (entries, apps) = match result {
+                    Ok(Ok(data)) => data,
+                    Ok(Err(error)) => {
+                        status.set_text(&format!("Could not load Autostart. {error}"));
+                        return;
+                    }
+                    Err(_) => {
+                        status.set_text("Could not load Autostart.");
+                        return;
+                    }
+                };
+                for (id, name) in &apps {
+                    picker.append(Some(id), name);
+                }
+                let state = Rc::new(AutostartPage {
+                    list: list.downgrade(),
+                    controls: controls.downgrade(),
+                    status: status.downgrade(),
+                    names: apps.into_iter().collect(),
+                    entries: entries.into(),
+                });
+                render_autostart(&list, &state);
+                add_app.connect_clicked({
+                    let state = state.clone();
+                    move |_| {
+                        if let Some(id) = picker.active_id() {
+                            state.update(Target::Application(id.to_string()), Some(true));
+                        }
+                    }
+                });
+                status.set_text("");
+                add_command.connect_clicked(move |_| {
+                    let text = command.text();
+                    let text = text.trim();
+                    if text.is_empty() || glib::shell_parse_argv(text).is_err() {
+                        status.set_text("Enter a valid command.");
+                        return;
+                    }
+                    state.update(Target::Command(text.to_owned()), Some(true));
+                });
+                controls.set_sensitive(true);
+            });
+        }
+    });
+}
+
 pub(super) fn applications() -> gtk::Stack {
     let stack = gtk::Stack::builder().vhomogeneous(false).build();
     let home = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -307,6 +528,7 @@ pub(super) fn applications() -> gtk::Stack {
     menu.add_css_class("prefs-group");
     applications_menu_button(&stack, &menu, "defaults", "Default Applications");
     applications_menu_button(&stack, &menu, "portals", "Desktop Portals");
+    applications_menu_button(&stack, &menu, "autostart", "Autostart");
     if let Some(row) = menu.last_child().and_downcast::<gtk::Box>() {
         row.add_css_class("last");
     }
@@ -359,6 +581,15 @@ pub(super) fn applications() -> gtk::Stack {
             .child(&portals)
             .build(),
         Some("portals"),
+    );
+    let autostart = applications_subpage(&stack, "Autostart");
+    autostart_page(&autostart);
+    stack.add_named(
+        &gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&autostart)
+            .build(),
+        Some("autostart"),
     );
     stack.set_visible_child_name("home");
     stack
