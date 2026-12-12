@@ -122,8 +122,12 @@ fn bind_choices(
         let settings = settings.clone();
         let status = status.clone();
         button.connect_clicked(move |_| {
-            let error = settings
-                .set_string(key, value)
+            let result = if key == "color-scheme" {
+                crate::style::set_color_scheme(&settings, value)
+            } else {
+                settings.set_string(key, value)
+            };
+            let error = result
                 .err()
                 .map(|error| format!("Could not save appearance settings: {error}"));
             show_error(&status, error.as_deref());

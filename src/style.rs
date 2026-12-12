@@ -5,6 +5,63 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::Path;
 
+pub(crate) fn set_color_scheme(
+    settings: &gio::Settings,
+    mode: &str,
+) -> Result<(), glib::BoolError> {
+    settings.set_string("color-scheme", mode)?;
+    let dark = mode == "prefer-dark";
+    let (theme, kde_scheme) = if dark {
+        ("dark", "BreezeDark")
+    } else {
+        ("light", "BreezeLight")
+    };
+    for (program, args) in [
+        ("noctalia", &["msg", "theme-mode-set", theme][..]),
+        ("dms", &["ipc", "call", "theme", theme][..]),
+        ("plasma-apply-colorscheme", &[kde_scheme][..]),
+    ] {
+        let args = args.to_vec();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                std::process::Command::new(program).args(args).status()
+            })
+            .await;
+            match result {
+                Ok(Ok(status)) if status.success() => {}
+                Ok(Ok(status)) => eprintln!("[appearance] {program} exited with {status}"),
+                Ok(Err(error)) if error.kind() == ErrorKind::NotFound => {}
+                Ok(Err(error)) => eprintln!("[appearance] Could not run {program}: {error}"),
+                Err(_) => eprintln!("[appearance] Worker failed for {program}"),
+            }
+        });
+    }
+    glib::spawn_future_local(async move {
+        let directory = glib::user_config_dir().join("cosmic/com.system76.CosmicTheme.Mode/v1");
+        let result = gio::spawn_blocking(move || {
+            if !directory.try_exists()? {
+                return Ok(());
+            }
+            let value: &[u8] = if dark { b"true" } else { b"false" };
+            gio::File::for_path(directory.join("is_dark")).replace_contents(
+                value,
+                None,
+                false,
+                gio::FileCreateFlags::NONE,
+                gio::Cancellable::NONE,
+            )?;
+            Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("[appearance] Could not update COSMIC theme: {error}"),
+            Err(_) => eprintln!("[appearance] COSMIC theme worker failed"),
+        }
+    });
+    Ok(())
+}
+
 struct Style {
     provider: gtk::CssProvider,
     custom: bool,

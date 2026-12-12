@@ -1357,7 +1357,7 @@ fn quick_toggles(card: &gtk::Box, app: &gtk::Application) -> (Rc<Dnd>, Rc<Airpla
             } else {
                 "prefer-dark"
             };
-            if let Err(error) = clicked_settings.set_string("color-scheme", mode) {
+            if let Err(error) = crate::style::set_color_scheme(&clicked_settings, mode) {
                 report(&error.to_string());
             }
         });
