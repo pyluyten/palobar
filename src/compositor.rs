@@ -119,6 +119,7 @@ pub(crate) enum Action {
     SwitchKeyboardLayout(usize),
     ShowShortcutOverlay,
     OpenScreenshot,
+    ScreenshotWindow,
     LogOut,
     SetOutputPower(bool),
 }

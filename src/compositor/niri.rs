@@ -227,6 +227,7 @@ fn action_request(action: Action) -> Value {
         }
         Action::ShowShortcutOverlay => json!({"ShowHotkeyOverlay": {}}),
         Action::OpenScreenshot => json!({"Screenshot": {"show_pointer": true}}),
+        Action::ScreenshotWindow => json!({"ScreenshotWindow": {"write_to_disk": true}}),
         Action::LogOut => json!({"Quit": {"skip_confirmation": true}}),
         Action::SetOutputPower(false) => json!({"PowerOffMonitors": {}}),
         Action::SetOutputPower(true) => json!({"PowerOnMonitors": {}}),

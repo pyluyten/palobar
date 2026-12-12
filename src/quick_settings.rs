@@ -82,7 +82,6 @@ fn labeled_button(icon: &str, label: &str, class: &str) -> (gtk::Button, gtk::Im
 
 #[derive(Clone)]
 enum SessionAction {
-    Screenshot,
     Compositor(crate::compositor::Action),
     Command(&'static [&'static str]),
 }
@@ -99,23 +98,7 @@ fn session_button(button: &gtk::Button, window: &gtk::ApplicationWindow, action:
         let hold = app.hold();
         let action = action.clone();
         glib::spawn_future_local(async move {
-            if matches!(action, SessionAction::Screenshot) {
-                glib::timeout_future(Duration::from_millis(150)).await;
-            }
             let result = match action {
-                SessionAction::Screenshot => gio::spawn_blocking(|| {
-                    if matches!(
-                        crate::compositor::detected_kind(),
-                        Some(crate::compositor::Kind::Niri)
-                    ) {
-                        crate::compositor::execute(crate::compositor::Action::OpenScreenshot)
-                            .map_err(|error| error.to_string())
-                    } else {
-                        crate::screenshot::capture()
-                    }
-                })
-                .await
-                .unwrap_or_else(|_| Err("Screenshot worker failed.".into())),
                 SessionAction::Command(args) => command(args).await.map(drop),
                 SessionAction::Compositor(action) => {
                     match crate::compositor::query(move |backend| backend.execute(action)).await {
@@ -152,10 +135,15 @@ fn header(card: &gtk::Box, window: &gtk::ApplicationWindow, battery: &Battery) {
     row.append(&gtk::Box::builder().hexpand(true).build());
     let screenshot = icon_button(
         "applets-screenshooter-symbolic",
-        "Screenshot",
+        "Capture Screen",
         "qs-circle-btn",
     );
-    session_button(&screenshot, window, SessionAction::Screenshot);
+    let weak_window = window.downgrade();
+    screenshot.connect_clicked(move |_| {
+        if let Some(window) = weak_window.upgrade() {
+            crate::screenshot::open_menu(&window);
+        }
+    });
     row.append(&screenshot);
 
     let prefs = icon_button(
