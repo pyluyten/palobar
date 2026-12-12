@@ -180,6 +180,31 @@ You need to precise in your niri-portals.conf to use it in `~/.config/xdg-deskto
 org.freedesktop.impl.portal.GlobalShortcuts=palobar
 ```
 
+# Difference with GNOME
+
+- Top panel
+    + Left click workspace to go to a workspace (instead of : overview)
+    + On by default
+        - Clipbard history
+        - CPU/RAM is on by default
+    + Quicksettings
+        - caffeine equivalent on by default
+        - screenshot calls compositor when possible
+    + Calendar is *not* connect atm
+- Workspace dialog is not a GNOME UI but is useful to reorganize windows
+  Right click workspaces in the panel to view it.
+- Palobar has its own notification agent. Per app notif is not implemented.
+- own global shortcut service,
+- own lock screen
+- Preferences
+    + Many missing items , either in TODO or not
+    + Multitaksk pref show compositor config + palobar config
+    + Applications actually show prefered app / xdg portals or services
+    + Some menus consider this is compositor responsibility :
+        - mouse
+        - keyboard
+
+
 
 # TODO
 
