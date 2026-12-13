@@ -52,7 +52,7 @@ Commands
   action lock [--no-wait]                           Lock the Wayland session
   action logout                                     Log out of the current session
   action power <on|off>                             Turn the session displays on or off
-  screenshot                                        Capture a region to a PNG and the clipboard
+  screenshot                                        Open the screen capture menu
   get <active-popup|unread-count|bar-state|compositor>
   service global-shortcuts                          Start the Niri shortcut backend";
 
@@ -120,7 +120,12 @@ fn main() -> ExitCode {
                 }
             }
         }
-        (Some("screenshot"), []) => screenshot::run(),
+        (Some("screenshot"), []) => toggle_popup(
+            screenshot::ACTION,
+            "io.Palobar.Capture",
+            style::install_panel,
+            screenshot::open_first_monitor,
+        ),
         (Some("start"), []) => start_session(),
         (Some("__run"), []) => bar::run(),
         (Some("quit"), []) => panel_popup::control_action("quit"),

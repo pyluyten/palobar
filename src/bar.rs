@@ -511,6 +511,7 @@ fn build_bar(
 pub fn run() -> gtk::glib::ExitCode {
     let app = Application::builder().application_id(APP_ID).build();
     quick_settings::register_panel_action(&app);
+    crate::screenshot::register_panel_action(&app);
     calendar::register_panel_action(&app);
     clipboard::register_panel_action(&app);
     launcher::register_panel_action(&app);

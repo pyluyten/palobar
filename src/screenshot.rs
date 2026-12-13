@@ -1,7 +1,6 @@
 use chrono::Local;
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use gtk4_layer_shell::LayerShell;
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -96,13 +95,26 @@ fn save_screenshot(option: &str, target: &str) -> Result<(), String> {
     }
 }
 
-pub(crate) fn run() -> glib::ExitCode {
-    match take_picture(Source::Selection, "") {
-        Ok(()) => glib::ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("[screenshot] {error}");
-            glib::ExitCode::FAILURE
+pub(crate) const ACTION: &str = "open-capture-menu";
+const CLASS: &str = "capture-menu-window";
+
+pub(crate) fn register_panel_action(app: &gtk::Application) {
+    let action = gio::SimpleAction::new(ACTION, None);
+    let app_ref = app.downgrade();
+    action.connect_activate(move |_, _| {
+        if let Some(app) = app_ref.upgrade() {
+            open_first_monitor(&app);
         }
+    });
+    app.add_action(&action);
+}
+
+pub(crate) fn open_first_monitor(app: &gtk::Application) {
+    if let Some(monitor) = gtk::gdk::Display::default()
+        .and_then(|display| display.monitors().item(0))
+        .and_downcast::<gtk::gdk::Monitor>()
+    {
+        open_menu(app, &monitor);
     }
 }
 
@@ -227,11 +239,15 @@ fn source_button(icon: &str, title: &str) -> gtk::ToggleButton {
     button
 }
 
-pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
-    let (Some(app), Some(monitor)) = (quick_settings.application(), quick_settings.monitor())
-    else {
+pub(crate) fn open_menu(app: &gtk::Application, monitor: &gtk::gdk::Monitor) {
+    if let Some(window) = app
+        .windows()
+        .into_iter()
+        .find(|window| window.has_css_class(CLASS))
+    {
+        window.present();
         return;
-    };
+    }
     let output = monitor.connector().map(|name| name.to_string());
     let card = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -242,15 +258,16 @@ pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
         .build();
     card.add_css_class("capture-card");
     let window = crate::panel_popup::show_window(
-        &app,
-        &monitor,
+        app,
+        monitor,
         "Capture Screen",
         "palobar-capture",
         "quick-settings-window",
         &card,
         None,
     );
-    quick_settings.close();
+    window.add_css_class(CLASS);
+    crate::panel_popup::close_others(app, Some(CLASS));
     let close = gtk::Button::from_icon_name("window-close-symbolic");
     close.add_css_class("qs-circle-btn");
     close.set_halign(gtk::Align::End);

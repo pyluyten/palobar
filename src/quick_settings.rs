@@ -1,5 +1,6 @@
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use gtk4_layer_shell::LayerShell;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -141,7 +142,9 @@ fn header(card: &gtk::Box, window: &gtk::ApplicationWindow, battery: &Battery) {
     let weak_window = window.downgrade();
     screenshot.connect_clicked(move |_| {
         if let Some(window) = weak_window.upgrade() {
-            crate::screenshot::open_menu(&window);
+            if let (Some(app), Some(monitor)) = (window.application(), window.monitor()) {
+                crate::screenshot::open_menu(&app, &monitor);
+            }
         }
     });
     row.append(&screenshot);
