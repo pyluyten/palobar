@@ -26,11 +26,11 @@ ____
   - [x] pages
 * [x] Command launcher
   - [x] command launcher history edition for V1 (text..)
-* [ ] animations ? = UI feedback
+* [x] animations ? = UI feedback
   - [x] hot corner
   - [x] dock
   - [x] launcher
-  - ? gnome also animates workspace change but then it is a duplicate?
+  - [x] **NO** leave this to compositor
 
 ## about settings
 
@@ -50,12 +50,12 @@ ____
 | research          | tracker? app data ?                          |
 | accounts          | todo, or not                                 |
 | share             | todo                                         |
-| wellbeing         | todo                                         |
+| wellbeing         | ☑ **NO**                                     |
 | mouse             | ☑ Done for v1.                               |
 | keyb              | ☑ Done for v1.                               |
-| colors            | todo ?                                       |
+| colors            | ☑ **NO**                                     |
 | printers          | ☑ *DONE*                                     |
-| accessibilty      | todo                                         |
+| accessibilty      | ☑ **NO**                                     |
 | private -lock     | todo                                         |
 | private -gps      | todo                                         |
 | private -history  | todo                                         |
@@ -75,7 +75,7 @@ More settings from "tweaks"
 | rendering        | todo. but minor                              |
 | cursor           | ☑ Done (in mouse)                            |
 | icons            | to be done in appearance                     |
-| startup apps     | *Parsing only?* *adding on top of?           |
+| startup apps     | ☑ Done                                       |
 
 ## Meta
 

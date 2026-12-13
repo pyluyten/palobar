@@ -1,8 +1,11 @@
-**convenience shell**
+**agnostic convenience shell**
 
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Rule: if any component is disabled, the widget is *destroyed*, so it does not consume any performance.
+palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent.
 
-Niri only : may also be used as global shortcuts agent.
+See Compositors support.
+
++ Rule: if any component is disabled, the widget/service is *destroyed*, so it does not consume any memory.
++ Other rule : palobar will not mess up your setup. It does not change compositor setup, does not change your systemd (process are directly spawned & stopped when palobar quit). More generally palobar tries to *provide information* so the user is able to configure (tell which notification agent is running, ...).
 
 ![bar](screenshot/top-bar.png)
 
@@ -12,11 +15,11 @@ GNOME UI is excellent. By far most usual complaint is lack of customization. Mea
 
 Key  principles : inform and let the user choose
 
-- no hard dep : runtime dep. Let the user pick these runtime deps or choose alternatives for clipboard, background, lockscreen...
+- no hard dep : runtime dep. Let the user pick & choose. palobar is NOT a DE and should behave fine no matter the setup.
 - analyze running services, no install - for example show which portals are running
 - parse compositor config, no change, *no overwriting*. The user is the one who owns his config.
 
-Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css, like the bar below (but ALL css is available, despite I shall rationalize those too many files).
+Customization : you may enable disable the top bar or its individual applets, keep the dash or use dash to dock style, or always display dock. it is possible to write css, for example below I just changed bar opacity but all css is available.
 
 ![bar](screenshot/css.png)
 
@@ -96,7 +99,7 @@ Principe : palobar should always display a message if some feature is unavaible 
 - `systemctl` for power actions
 - CUPS (`lpstat`)
 
-Add `grim`,`slurp` if you want to use palobar screenshot under sway (unlike niri, sway has no native screenshot).
+Add `grim`,`slurp` if you want to use palobar screenshot under sway (unlike niri, sway has no native screenshot). `wl-screenrec` + `wlr-screencopy` if you want to use for screenrecord (any compositor).
 
 ## Niri Notes
 
@@ -180,19 +183,31 @@ You need to precise in your niri-portals.conf to use it in `~/.config/xdg-deskto
 org.freedesktop.impl.portal.GlobalShortcuts=palobar
 ```
 
+# Compositors support
+
+palobar will not crash if you use a different compositor but some features will not be available.
+
+When possible, palobar uses wl protocol. But even then, we have to know the compositor implements it.
+
+And anyway, it is often required to directly call compositor : retrieving shortcuts, getting config, taking a screenshot, outputs, .. Sometimes the compositor does not have the feature & palobar should behave differently, for example allow hot corner management since sway has no overview, use external tool for screenshot since sway has no internal screenshot, ...
+
+- OK  : niri, sway,
+- WIP : hyprland
+
+
 # Difference with GNOME
 
 - Top panel
-    + Left click workspace to go to a workspace (instead of : overview)
-    + On by default
+    + Left click workspace to go to a workspace (instead of : left click -> overview)
+      and right click to view palobar specific workspace dialog
+    + notification toast for calendar. I could add a setting though.
+    + Calendar is *not* connect atm
+    + Panel, on by default
         - Clipbard history
         - CPU/RAM is on by default
     + Quicksettings
-        - caffeine equivalent on by default
-        - screenshot calls compositor when possible
-    + Calendar is *not* connect atm
-- Workspace dialog is not a GNOME UI but is useful to reorganize windows
-  Right click workspaces in the panel to view it.
+        - Caffeine equivalent on by default
+        - Screenshot calls compositor when possible
 - Palobar has its own notification agent. Per app notif is not implemented.
 - own global shortcut service,
 - own lock screen
@@ -204,15 +219,8 @@ org.freedesktop.impl.portal.GlobalShortcuts=palobar
         - mouse
         - keyboard
 
-
-
 # TODO
 
 See [TODO](TODO.md).
 
-
-# Compositors support
-
-- OK  : niri, sway,
-- WIP : hyprland
 
