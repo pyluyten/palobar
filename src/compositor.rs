@@ -120,6 +120,7 @@ pub(crate) enum Action {
     ShowShortcutOverlay,
     OpenScreenshot,
     ScreenshotWindow,
+    ScreenshotScreen,
     LogOut,
     SetOutputPower(bool),
 }
@@ -164,13 +165,15 @@ pub(crate) enum Capability {
     KeyboardLayouts,
     CursorTheme,
     ShortcutOverlay,
-    Screenshot,
+    ScreenshotRegion,
+    ScreenshotWindow,
+    ScreenshotScreen,
     Overview,
     LogOut,
 }
 
 impl Capability {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Version,
         Self::Configuration,
         Self::Workspaces,
@@ -183,7 +186,9 @@ impl Capability {
         Self::KeyboardLayouts,
         Self::CursorTheme,
         Self::ShortcutOverlay,
-        Self::Screenshot,
+        Self::ScreenshotRegion,
+        Self::ScreenshotWindow,
+        Self::ScreenshotScreen,
         Self::Overview,
         Self::LogOut,
     ];
@@ -202,7 +207,9 @@ impl Capability {
             Self::KeyboardLayouts => "List and switch keyboard layouts",
             Self::CursorTheme => "Live cursor theme",
             Self::ShortcutOverlay => "Keyboard shortcut overlay",
-            Self::Screenshot => "Native screenshot",
+            Self::ScreenshotRegion => "Native region screenshot",
+            Self::ScreenshotWindow => "Native window screenshot",
+            Self::ScreenshotScreen => "Native screen screenshot",
             Self::Overview => "Overview integration",
             Self::LogOut => "Log out",
         }
@@ -216,7 +223,12 @@ impl Kind {
             Self::Niri => !matches!(feature, CursorTheme),
             Self::Sway => !matches!(
                 feature,
-                ResetWorkspaceName | ShortcutOverlay | Screenshot | Overview
+                ResetWorkspaceName
+                    | ShortcutOverlay
+                    | ScreenshotRegion
+                    | ScreenshotWindow
+                    | ScreenshotScreen
+                    | Overview
             ),
             Self::Hyprland => matches!(
                 feature,

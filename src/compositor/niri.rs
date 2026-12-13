@@ -228,6 +228,7 @@ fn action_request(action: Action) -> Value {
         Action::ShowShortcutOverlay => json!({"ShowHotkeyOverlay": {}}),
         Action::OpenScreenshot => json!({"Screenshot": {"show_pointer": true}}),
         Action::ScreenshotWindow => json!({"ScreenshotWindow": {"write_to_disk": true}}),
+        Action::ScreenshotScreen => json!({"ScreenshotScreen": {"write_to_disk": true}}),
         Action::LogOut => json!({"Quit": {"skip_confirmation": true}}),
         Action::SetOutputPower(false) => json!({"PowerOffMonitors": {}}),
         Action::SetOutputPower(true) => json!({"PowerOnMonitors": {}}),
@@ -423,6 +424,8 @@ mod tests {
                 (json!({"Action": {"SwitchLayout": {"layout": {"Index": 0}}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"ShowHotkeyOverlay": {}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"Screenshot": {"show_pointer": true}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!({"Action": {"ScreenshotWindow": {"write_to_disk": true}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!({"Action": {"ScreenshotScreen": {"write_to_disk": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"Quit": {"skip_confirmation": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!("EventStream"), concat!(
                     "{\"Ok\":\"Handled\"}\n",
@@ -456,6 +459,8 @@ mod tests {
         backend.execute(Action::SwitchKeyboardLayout(0)).unwrap();
         backend.execute(Action::ShowShortcutOverlay).unwrap();
         backend.execute(Action::OpenScreenshot).unwrap();
+        backend.execute(Action::ScreenshotWindow).unwrap();
+        backend.execute(Action::ScreenshotScreen).unwrap();
         backend.execute(Action::LogOut).unwrap();
 
         let state = Rc::new(RefCell::new(State::default()));

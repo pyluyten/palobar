@@ -97,7 +97,7 @@ fn save_screenshot(option: &str, target: &str) -> Result<(), String> {
 }
 
 pub(crate) fn run() -> glib::ExitCode {
-    match capture() {
+    match take_picture(Source::Selection, "") {
         Ok(()) => glib::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("[screenshot] {error}");
@@ -191,16 +191,19 @@ async fn record(app: &gtk::Application, source: Source, output: String) -> Resul
 }
 
 fn take_picture(source: Source, output: &str) -> Result<(), String> {
-    use crate::compositor::{self, Action};
+    use crate::compositor::{self, Action, Capability};
+    let (capability, action) = match source {
+        Source::Selection => (Capability::ScreenshotRegion, Action::OpenScreenshot),
+        Source::Screen => (Capability::ScreenshotScreen, Action::ScreenshotScreen),
+        Source::Window => (Capability::ScreenshotWindow, Action::ScreenshotWindow),
+    };
+    if compositor::detected_kind().is_some_and(|kind| kind.supports(capability)) {
+        return compositor::execute(action).map_err(|error| error.to_string());
+    }
     match source {
-        Source::Selection if is_niri() && require_tools(&["slurp", "grim", "wl-copy"]).is_err() => {
-            compositor::execute(Action::OpenScreenshot).map_err(|error| error.to_string())
-        }
         Source::Selection => capture(),
         Source::Screen => save_screenshot("-o", output),
-        Source::Window => {
-            compositor::execute(Action::ScreenshotWindow).map_err(|error| error.to_string())
-        }
+        Source::Window => Err("Native window screenshots are unavailable.".into()),
     }
 }
 
@@ -272,7 +275,7 @@ pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
         focused.set_group(Some(&selection));
         screen.set_sensitive(output.is_some());
         selection.set_active(true);
-        focused.set_tooltip_text(Some("Capture the focused window on Niri"));
+        focused.set_tooltip_text(Some("Capture the focused window"));
         for button in [&selection, &screen, &focused] {
             sources.append(button);
         }
@@ -306,16 +309,24 @@ pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
         hint.add_css_class("qs-toggle-subtitle");
         card.append(&hint);
 
-        let niri = Rc::new(Cell::new(false));
+        let native_window = Rc::new(Cell::new(false));
         focused.set_sensitive(false);
         glib::spawn_future_local({
             let focused = focused.downgrade();
             let video = video.downgrade();
-            let niri = niri.clone();
+            let native_window = native_window.clone();
             async move {
-                niri.set(gio::spawn_blocking(is_niri).await.unwrap_or(false));
+                native_window.set(
+                    gio::spawn_blocking(|| {
+                        use crate::compositor::{self, Capability};
+                        compositor::detected_kind()
+                            .is_some_and(|kind| kind.supports(Capability::ScreenshotWindow))
+                    })
+                    .await
+                    .unwrap_or(false),
+                );
                 if let (Some(focused), Some(video)) = (focused.upgrade(), video.upgrade()) {
-                    focused.set_sensitive(niri.get() && !video.is_active());
+                    focused.set_sensitive(native_window.get() && !video.is_active());
                 }
             }
         });
@@ -329,7 +340,7 @@ pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
                 if recording && focused.is_active() {
                     selection.set_active(true);
                 }
-                focused.set_sensitive(niri.get() && !recording);
+                focused.set_sensitive(native_window.get() && !recording);
                 let label = if recording {
                     "Start Recording"
                 } else {
