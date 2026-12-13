@@ -200,8 +200,54 @@ async fn polkit_control(
     .await
 }
 
+fn possible_polkit_agents() -> std::io::Result<Vec<(u32, String)>> {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    use std::path::Path;
+
+    let uid = unsafe { libc::geteuid() };
+    let mut agents = Vec::new();
+    for process in std::fs::read_dir("/proc")?.flatten() {
+        let Some(pid) = process
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if !process
+            .metadata()
+            .is_ok_and(|metadata| metadata.uid() == uid)
+        {
+            continue;
+        }
+        let path = process.path();
+        let argv = std::fs::read(path.join("cmdline")).ok();
+        let command = argv
+            .as_deref()
+            .and_then(|bytes| bytes.split(|byte| *byte == 0).next())
+            .map(|bytes| Path::new(OsStr::from_bytes(bytes)));
+        let executable = std::fs::read_link(path.join("exe")).ok();
+        let name = command
+            .into_iter()
+            .chain(executable.as_deref())
+            .filter_map(Path::file_name)
+            .map(OsStr::to_string_lossy)
+            .find(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower != "polkitd" && (lower.contains("polkit") || lower.contains("policykit"))
+            });
+        if let Some(name) = name {
+            agents.push((pid, name.into_owned()));
+        }
+    }
+    agents.sort_unstable_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+    Ok(agents)
+}
+
 struct Authentication {
     status: gtk::Label,
+    candidates: gtk::Label,
     toggle: gtk::Switch,
     pending: Cell<bool>,
     requested: Cell<Option<bool>>,
@@ -256,6 +302,30 @@ impl Authentication {
         self.toggle
             .set_sensitive(self.requested.get().is_none() && available && !busy);
         self.syncing.set(false);
+
+        let candidates = if active || busy {
+            None
+        } else {
+            match gio::spawn_blocking(possible_polkit_agents).await {
+                Ok(Ok(agents)) if !agents.is_empty() => {
+                    let mut lines = vec!["Possible agents".to_owned()];
+                    lines.extend(
+                        agents
+                            .into_iter()
+                            .map(|(pid, name)| format!("{name} (PID {pid})")),
+                    );
+                    Some(lines.join("\n"))
+                }
+                Ok(Ok(_)) if conflict => Some("No matching agent processes found.".into()),
+                Ok(Err(_)) | Err(_) if conflict => {
+                    Some("Could not check possible agent processes.".into())
+                }
+                _ => None,
+            }
+        };
+        self.candidates
+            .set_text(candidates.as_deref().unwrap_or_default());
+        self.candidates.set_visible(candidates.is_some());
     }
 
     fn update(state: &Rc<Self>, enabled: Option<bool>) {
@@ -292,6 +362,10 @@ fn authentication(page: &gtk::Box) {
     page.append(&group);
     let agent = row(&group, true);
     let status = append_info(&agent, "Palobar Polkit Agent", "Checking agent status…");
+    let candidates = label("", "prefs-muted");
+    candidates.set_selectable(true);
+    candidates.set_visible(false);
+    page.append(&candidates);
     let toggle = gtk::Switch::builder()
         .valign(gtk::Align::Center)
         .sensitive(false)
@@ -300,6 +374,7 @@ fn authentication(page: &gtk::Box) {
     agent.append(&toggle);
     let state = Rc::new(Authentication {
         status,
+        candidates,
         toggle,
         pending: Cell::new(false),
         requested: Cell::new(None),
