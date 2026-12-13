@@ -58,6 +58,25 @@ fn capture(
         .width_request(400.min((monitor.geometry().width() - 32).max(1)))
         .build();
     search.add_css_class("launcher-search");
+    search.connect_changed({
+        let app = app.downgrade();
+        let monitor = monitor.clone();
+        move |entry| {
+            if entry.text().trim().is_empty() {
+                return;
+            }
+            let (entry, app, monitor) = (entry.downgrade(), app.clone(), monitor.clone());
+            // Let GTK finish committing the text before replacing the overview surface.
+            glib::idle_add_local_once(move || {
+                if let (Some(entry), Some(app)) = (entry.upgrade(), app.upgrade()) {
+                    let query = entry.text();
+                    if entry.is_mapped() && !query.trim().is_empty() {
+                        open_launcher(&app, &monitor, &query);
+                    }
+                }
+            });
+        }
+    });
 
     let weak_app = app.downgrade();
     let target = monitor.clone();
