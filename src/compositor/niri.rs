@@ -25,9 +25,13 @@ impl Niri {
     }
 
     fn request(&self, message: Value) -> Result<Value> {
+        self.request_with_timeout(message, Some(Duration::from_secs(3)))
+    }
+
+    fn request_with_timeout(&self, message: Value, timeout: Option<Duration>) -> Result<Value> {
         let request = || -> std::result::Result<String, Box<dyn std::error::Error>> {
             let mut stream = UnixStream::connect(&self.socket)?;
-            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+            stream.set_read_timeout(timeout)?;
             stream.set_write_timeout(Some(Duration::from_secs(3)))?;
             serde_json::to_writer(&mut stream, &message)?;
             stream.write_all(b"\n")?;
@@ -227,7 +231,9 @@ fn action_request(action: Action) -> Value {
         }
         Action::ShowShortcutOverlay => json!({"ShowHotkeyOverlay": {}}),
         Action::OpenScreenshot => json!({"Screenshot": {"show_pointer": true}}),
-        Action::ScreenshotWindow => json!({"ScreenshotWindow": {"write_to_disk": true}}),
+        Action::ScreenshotWindow(id) => {
+            json!({"ScreenshotWindow": {"id": id.0, "write_to_disk": true}})
+        }
         Action::ScreenshotScreen => json!({"ScreenshotScreen": {"write_to_disk": true}}),
         Action::LogOut => json!({"Quit": {"skip_confirmation": true}}),
         Action::SetOutputPower(false) => json!({"PowerOffMonitors": {}}),
@@ -255,6 +261,18 @@ fn decode<T: serde::de::DeserializeOwned>(mut reply: Value, key: &str) -> Result
 impl Compositor for Niri {
     fn supports_overview(&self) -> bool {
         true
+    }
+
+    fn pick_window(&self) -> Result<Option<WindowId>> {
+        #[derive(Deserialize)]
+        struct PickedWindow {
+            id: u64,
+        }
+
+        // The user can take longer than a regular IPC request to click or cancel.
+        let reply = self.request_with_timeout(json!("PickWindow"), None)?;
+        decode::<Option<PickedWindow>>(reply, "PickedWindow")
+            .map(|window| window.map(|window| WindowId(window.id)))
     }
 
     fn workspaces(&self) -> Result<Vec<Workspace>> {
@@ -424,7 +442,9 @@ mod tests {
                 (json!({"Action": {"SwitchLayout": {"layout": {"Index": 0}}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"ShowHotkeyOverlay": {}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"Screenshot": {"show_pointer": true}}}), "{\"Ok\":\"Handled\"}\n"),
-                (json!({"Action": {"ScreenshotWindow": {"write_to_disk": true}}}), "{\"Ok\":\"Handled\"}\n"),
+                (json!("PickWindow"), "{\"Ok\":{\"PickedWindow\":null}}\n"),
+                (json!("PickWindow"), "{\"Ok\":{\"PickedWindow\":{\"id\":42}}}\n"),
+                (json!({"Action": {"ScreenshotWindow": {"id": 42, "write_to_disk": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"ScreenshotScreen": {"write_to_disk": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!({"Action": {"Quit": {"skip_confirmation": true}}}), "{\"Ok\":\"Handled\"}\n"),
                 (json!("EventStream"), concat!(
@@ -459,7 +479,9 @@ mod tests {
         backend.execute(Action::SwitchKeyboardLayout(0)).unwrap();
         backend.execute(Action::ShowShortcutOverlay).unwrap();
         backend.execute(Action::OpenScreenshot).unwrap();
-        backend.execute(Action::ScreenshotWindow).unwrap();
+        assert_eq!(backend.pick_window().unwrap(), None);
+        let picked = backend.pick_window().unwrap().unwrap();
+        backend.execute(Action::ScreenshotWindow(picked)).unwrap();
         backend.execute(Action::ScreenshotScreen).unwrap();
         backend.execute(Action::LogOut).unwrap();
 

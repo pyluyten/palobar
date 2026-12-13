@@ -192,13 +192,24 @@ async fn record(app: &gtk::Application, source: Source, output: String) -> Resul
 
 fn take_picture(source: Source, output: &str) -> Result<(), String> {
     use crate::compositor::{self, Action, Capability};
-    let (capability, action) = match source {
-        Source::Selection => (Capability::ScreenshotRegion, Action::OpenScreenshot),
-        Source::Screen => (Capability::ScreenshotScreen, Action::ScreenshotScreen),
-        Source::Window => (Capability::ScreenshotWindow, Action::ScreenshotWindow),
+    let capability = match source {
+        Source::Selection => Capability::ScreenshotRegion,
+        Source::Screen => Capability::ScreenshotScreen,
+        Source::Window => Capability::ScreenshotWindow,
     };
     if compositor::detected_kind().is_some_and(|kind| kind.supports(capability)) {
-        return compositor::execute(action).map_err(|error| error.to_string());
+        let backend = compositor::active().map_err(|error| error.to_string())?;
+        let action = match source {
+            Source::Selection => Action::OpenScreenshot,
+            Source::Screen => Action::ScreenshotScreen,
+            Source::Window => {
+                let Some(id) = backend.pick_window().map_err(|error| error.to_string())? else {
+                    return Ok(());
+                };
+                Action::ScreenshotWindow(id)
+            }
+        };
+        return backend.execute(action).map_err(|error| error.to_string());
     }
     match source {
         Source::Selection => capture(),
@@ -275,7 +286,7 @@ pub(crate) fn open_menu(quick_settings: &gtk::ApplicationWindow) {
         focused.set_group(Some(&selection));
         screen.set_sensitive(output.is_some());
         selection.set_active(true);
-        focused.set_tooltip_text(Some("Capture the focused window"));
+        focused.set_tooltip_text(Some("Choose a window to capture"));
         for button in [&selection, &screen, &focused] {
             sources.append(button);
         }

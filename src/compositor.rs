@@ -119,7 +119,7 @@ pub(crate) enum Action {
     SwitchKeyboardLayout(usize),
     ShowShortcutOverlay,
     OpenScreenshot,
-    ScreenshotWindow,
+    ScreenshotWindow(WindowId),
     ScreenshotScreen,
     LogOut,
     SetOutputPower(bool),
@@ -388,6 +388,12 @@ pub(crate) trait Compositor: Send + Sync {
     fn set_cursor_theme(&self, _theme: &str, _size: u32) -> Result<()> {
         Err(Error::Request(
             "Live cursor settings are unavailable for this compositor.".into(),
+        ))
+    }
+
+    fn pick_window(&self) -> Result<Option<WindowId>> {
+        Err(Error::Request(
+            "Interactive window selection is unavailable.".into(),
         ))
     }
 
