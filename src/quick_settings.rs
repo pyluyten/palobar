@@ -501,6 +501,10 @@ fn battery_icon(status: BatteryStatus) -> &'static str {
     }
 }
 
+pub(crate) fn battery_indicator() -> Option<(&'static str, u8, bool)> {
+    battery_status().map(|status| (battery_icon(status), status.percent, status.charging))
+}
+
 struct Battery {
     row: gtk::Box,
     icon: gtk::Image,

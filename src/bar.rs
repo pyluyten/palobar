@@ -134,19 +134,48 @@ async fn volume_icon() -> &'static str {
     quick_settings::volume_icon(&output)
 }
 
-type SystemIndicators = (glib::WeakRef<Image>, glib::WeakRef<Image>);
+type SystemIndicators = (
+    glib::WeakRef<Image>,
+    glib::WeakRef<Image>,
+    glib::WeakRef<Image>,
+    glib::WeakRef<Label>,
+    glib::WeakRef<Image>,
+);
 
 fn refresh_system_indicators(indicators: Vec<SystemIndicators>) -> glib::JoinHandle<()> {
     glib::spawn_future_local(async move {
         loop {
+            let battery = quick_settings::battery_indicator();
+            for (_, _, icon, label, session) in &indicators {
+                if let (Some(icon), Some(label), Some(session)) =
+                    (icon.upgrade(), label.upgrade(), session.upgrade())
+                {
+                    if let Some((name, percent, charging)) = battery {
+                        icon.set_icon_name(Some(name));
+                        icon.set_visible(true);
+                        label.set_text(&format!("{percent}%"));
+                        label.set_visible(true);
+                        label.set_tooltip_text(Some(if charging {
+                            "Battery charging"
+                        } else {
+                            "Battery"
+                        }));
+                        session.set_visible(false);
+                    } else {
+                        icon.set_visible(false);
+                        label.set_visible(false);
+                        session.set_visible(true);
+                    }
+                }
+            }
             let volume_icon = volume_icon().await;
-            for (_, volume) in &indicators {
+            for (_, volume, _, _, _) in &indicators {
                 if let Some(volume) = volume.upgrade() {
                     volume.set_icon_name(Some(volume_icon));
                 }
             }
             let network_icon = network_icon().await;
-            for (network, _) in &indicators {
+            for (network, _, _, _, _) in &indicators {
                 if let Some(network) = network.upgrade() {
                     network.set_icon_name(Some(network_icon));
                 }
@@ -435,9 +464,15 @@ fn build_bar(
         let indicators = GtkBox::new(Orientation::Horizontal, 8);
         let network = system_indicator_image("network-offline-symbolic");
         let volume = system_indicator_image("audio-volume-medium-symbolic");
+        let battery = system_indicator_image("battery-level-100-symbolic");
+        battery.set_visible(false);
+        let battery_percent = Label::new(None);
+        battery_percent.set_visible(false);
         let session = system_indicator_image("system-shutdown-symbolic");
         indicators.append(&network);
         indicators.append(&volume);
+        indicators.append(&battery);
+        indicators.append(&battery_percent);
         indicators.append(&session);
         system_menu.set_child(Some(&indicators));
         let weak_app = app.downgrade();
@@ -447,7 +482,13 @@ fn build_bar(
                 quick_settings::toggle(&app, &target_monitor, Some(button));
             }
         });
-        system_indicators = Some((network.downgrade(), volume.downgrade()));
+        system_indicators = Some((
+            network.downgrade(),
+            volume.downgrade(),
+            battery.downgrade(),
+            battery_percent.downgrade(),
+            session.downgrade(),
+        ));
         right.append(&system_menu);
         system_menu
     });
