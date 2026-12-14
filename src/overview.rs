@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+pub(crate) const SEARCH_KEY: &str = "overviewSearchVisible";
 const CAPTURE_CLASS: &str = "overview-capture-window";
 
 fn typing_key(key: gdk::Key, modifiers: gdk::ModifierType) -> Option<char> {
@@ -35,6 +36,7 @@ fn capture(
     monitor: &gdk::Monitor,
     index: u32,
     probe_corner: bool,
+    show_search: bool,
 ) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -53,6 +55,7 @@ fn capture(
 
     let search = gtk::Entry::builder()
         .placeholder_text("Type to search")
+        .visible(show_search)
         .primary_icon_name("system-search-symbolic")
         .halign(gtk::Align::Center)
         .width_request(400.min((monitor.geometry().width() - 32).max(1)))
@@ -146,9 +149,12 @@ fn capture(
             }
             gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter => Action::CloseOverview,
             _ => {
-                if let (Some(ch), Some(app)) = (typing_key(key, modifiers), weak_app.upgrade()) {
-                    open_launcher(&app, &target, ch.encode_utf8(&mut [0; 4]));
-                    return glib::Propagation::Stop;
+                if show_search {
+                    if let (Some(ch), Some(app)) = (typing_key(key, modifiers), weak_app.upgrade())
+                    {
+                        open_launcher(&app, &target, ch.encode_utf8(&mut [0; 4]));
+                        return glib::Propagation::Stop;
+                    }
                 }
                 return glib::Propagation::Proceed;
             }
@@ -158,7 +164,9 @@ fn capture(
     });
     window.add_controller(keys);
     window.present();
-    search.grab_focus();
+    if show_search {
+        search.grab_focus();
+    }
     window
 }
 
@@ -236,12 +244,14 @@ pub fn install(
     app: &gtk::Application,
     display: &gdk::Display,
     enabled: std::rc::Rc<std::cell::Cell<bool>>,
+    search_enabled: std::rc::Rc<std::cell::Cell<bool>>,
 ) {
     let weak_app = app.downgrade();
     let monitors = display.monitors();
     let mut captures: Vec<(gdk::Monitor, glib::WeakRef<gtk::ApplicationWindow>)> = Vec::new();
     let live = compositor::live();
     let mut was_open = false;
+    let mut previous_search = search_enabled.get();
     let timer = glib::timeout_add_local(Duration::from_millis(16), move || {
         let Some(app) = weak_app.upgrade() else {
             return glib::ControlFlow::Break;
@@ -257,11 +267,13 @@ pub fn install(
             && !calendar::is_open(&app)
             && !clipboard::is_open(&app)
             && !quick_settings::is_open(&app);
+        let show_search = search_enabled.get();
+        let search_changed = std::mem::replace(&mut previous_search, show_search) != show_search;
         captures.retain(|(monitor, window)| {
             let Some(window) = window.upgrade() else {
                 return false;
             };
-            if !show || !monitor.is_valid() {
+            if !show || search_changed || !monitor.is_valid() {
                 window.close();
                 return false;
             }
@@ -273,7 +285,7 @@ pub fn install(
                     if !captures.iter().any(|(existing, _)| existing == &monitor) {
                         captures.push((
                             monitor.clone(),
-                            capture(&app, &monitor, index, just_opened).downgrade(),
+                            capture(&app, &monitor, index, just_opened, show_search).downgrade(),
                         ));
                     }
                 }

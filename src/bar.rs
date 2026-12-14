@@ -241,6 +241,7 @@ struct PanelSettings {
     visible: bool,
     hot_corner: bool,
     overview: bool,
+    overview_search: bool,
     applets: [bool; PANEL_APPLETS.len()],
 }
 
@@ -260,6 +261,7 @@ impl PanelSettings {
         Some(Self {
             visible: panel["visible"].as_bool().unwrap_or(true),
             overview: panel["overviewEnabled"].as_bool().unwrap_or(true),
+            overview_search: panel[overview::SEARCH_KEY].as_bool().unwrap_or(true),
             hot_corner: panel[HOT_CORNER_KEY].as_bool().unwrap_or(false),
             applets: PANEL_APPLETS.map(|(key, _)| panel[key].as_bool().unwrap_or(true)),
         })
@@ -601,8 +603,14 @@ pub fn run() -> gtk::glib::ExitCode {
         launcher::install_style(&display);
         workspace_dialog::install_style(&display);
         let overview_enabled = std::rc::Rc::new(std::cell::Cell::new(true));
+        let overview_search = std::rc::Rc::new(std::cell::Cell::new(true));
         if compositor::active().is_ok_and(|backend| backend.supports_overview()) {
-            overview::install(app, &display, overview_enabled.clone());
+            overview::install(
+                app,
+                &display,
+                overview_enabled.clone(),
+                overview_search.clone(),
+            );
         }
         let notifications = match notifications::start(app) {
             Ok(service) => Some(service),
@@ -649,9 +657,11 @@ pub fn run() -> gtk::glib::ExitCode {
                             visible: true,
                             hot_corner: false,
                             overview: true,
+                            overview_search: true,
                             applets: [true; PANEL_APPLETS.len()],
                         });
                 overview_enabled.set(settings.overview);
+                overview_search.set(settings.overview_search);
                 let unchanged = previous.replace(Some(settings)) == Some(settings);
                 if unchanged && !force {
                     return;

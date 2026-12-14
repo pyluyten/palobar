@@ -172,9 +172,17 @@ fn overview_settings(page: &gtk::Box) {
     overview_row.add_css_class("prefs-group");
     page.append(&overview_row);
     page.append(&label(
-        "On Niri, shows Palobar’s dock and search field in the compositor overview.",
+        "Shows Palobar’s dock in the Niri overview.",
         "prefs-muted",
     ));
+
+    let (search_row, search) = panel_switch("Show Search Bar", true);
+    search_row.add_css_class("prefs-group");
+    overview
+        .bind_property("active", &search_row, "sensitive")
+        .sync_create()
+        .build();
+    page.append(&search_row);
 
     let (corner_row, corner) = panel_switch("Hot Corner", true);
     corner_row.add_css_class("prefs-group");
@@ -187,6 +195,7 @@ fn overview_settings(page: &gtk::Box) {
         page,
         vec![
             ("overviewEnabled", false, overview),
+            (crate::overview::SEARCH_KEY, false, search),
             (crate::bar::HOT_CORNER_KEY, false, corner),
         ],
     );
