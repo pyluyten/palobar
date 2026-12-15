@@ -1,6 +1,6 @@
 **agnostic convenience shell**
 
-palobar is a cheap clone of GNOME visual style for niri or sway, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent.
+palobar is a cheap clone of GNOME visual style for niri, sway or hyprland, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent.
 
 See Compositors support.
 
@@ -25,7 +25,7 @@ Customization : you may enable disable the top bar or its individual applets, ke
 
 # What
 
-While in niri overview mode, it behaves like gnome.
+While in niri overview mode, it behaves like gnome. (It is also possible to disable workspace thumbnails or totally disable this overview feature.)
 
 ![launcher](screenshot/overview.png)
 
@@ -33,7 +33,7 @@ It is also possible to trigger the launcher from a command, including inside swa
 
 ![launcher](screenshot/launcher.png)
 
-A run command bar allows to directly run programs, or run it inside your favourite term, and keep history for it. You may it its history.
+A run command bar allows to directly run programs, or run it inside your favourite term, and keep history for it. You may edit its history.
 
 ![launcher](screenshot/run-command.png)
 
