@@ -112,6 +112,7 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
         ("compositor", "Window Manager", "window-new-symbolic"),
         ("overview", "Overview", "view-grid-symbolic"),
         ("dock", "Dock", "view-restore-symbolic"),
+        ("launcher", "Launcher", "view-app-grid-symbolic"),
         ("panel", "Panel", "open-menu-symbolic"),
     ] {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -154,6 +155,13 @@ pub(super) fn build(window: &gtk::ApplicationWindow) -> gtk::Stack {
             match id {
                 "overview" => overview_settings(&page),
                 "dock" => dock_setting(&page),
+                "launcher" => {
+                    super::configured_switch(
+                        &page,
+                        "Workspaces Thumbnails",
+                        crate::workspace_preview::SETTINGS_SECTION,
+                    );
+                }
                 _ => panel_settings(&page),
             }
             let scroll = gtk::ScrolledWindow::builder()

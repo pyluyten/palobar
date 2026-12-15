@@ -1,15 +1,20 @@
 use crate::compositor::{self, Action, Change, WindowId};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use crate::background::Background;
 use std::path::{Path, PathBuf};
+
+pub(crate) const SETTINGS_SECTION: &str = "workspaceThumbnails";
+pub(crate) const SETTINGS_ACTION: &str = "workspace-thumbnails-enabled";
 
 type Thumbnail = (Background, gdk::RGBA);
 
 #[derive(Default)]
 struct WallpaperCache {
+    enabled: bool,
     managed_pid: Option<String>,
     path: Option<PathBuf>,
     color: Option<String>,
@@ -37,6 +42,97 @@ async fn load_thumbnail(path: &Path, color: Option<&str>) -> Option<Thumbnail> {
     Some((Background::new(&pixbuf)?, color))
 }
 
+pub(crate) fn watch_config(app: &gtk::Application) {
+    let action = gio::SimpleAction::new_stateful(SETTINGS_ACTION, None, &false.to_variant());
+    action.connect_change_state(|_, _| {});
+    app.add_action(&action);
+    let weak_app = app.downgrade();
+    glib::spawn_future_local(async move {
+        let directory = glib::user_config_dir().join("palobar");
+        let file = directory.join("config.json");
+        let monitor_path = directory.clone();
+        let _ = gio::spawn_blocking(move || std::fs::create_dir_all(monitor_path)).await;
+        let Ok(monitor) = gio::File::for_path(directory)
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            refresh_config(&action, file, &Rc::new(Cell::new(0)));
+            return;
+        };
+        let Some(app) = weak_app.upgrade() else {
+            return;
+        };
+        let revision = Rc::new(Cell::new(0));
+        monitor.connect_changed({
+            let (action, file, revision) = (action.clone(), file.clone(), revision.clone());
+            move |_, changed, other, _| {
+                if [Some(changed), other]
+                    .into_iter()
+                    .flatten()
+                    .any(|entry| entry.path().as_ref() == Some(&file))
+                {
+                    refresh_config(&action, file.clone(), &revision);
+                }
+            }
+        });
+        app.connect_shutdown(move |_| {
+            monitor.cancel();
+        });
+        refresh_config(&action, file, &revision);
+    });
+}
+
+fn refresh_config(action: &gio::SimpleAction, path: PathBuf, revision: &Rc<Cell<u64>>) {
+    let current = revision.get().wrapping_add(1);
+    revision.set(current);
+    let (action, revision) = (action.clone(), revision.clone());
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || {
+            crate::config::read_config(&gio::File::for_path(path))
+                .map(|(config, _)| {
+                    config[SETTINGS_SECTION]["enabled"]
+                        .as_bool()
+                        .unwrap_or(true)
+                })
+                .map_err(|error| error.to_string())
+        })
+        .await;
+        if revision.get() != current {
+            return;
+        }
+        let Ok(Ok(enabled)) = result else { return };
+        WALLPAPER.with_borrow_mut(|cache| {
+            if cache.enabled != enabled {
+                cache.enabled = enabled;
+                cache.reload();
+            }
+        });
+        if action.state().and_then(|state| state.get::<bool>()) != Some(enabled) {
+            action.set_state(&enabled.to_variant());
+        }
+    });
+}
+
+impl WallpaperCache {
+    fn reload(&mut self) {
+        if let Some(task) = self.loading.take() {
+            task.abort();
+        }
+        self.thumbnail = None;
+        if self.enabled {
+            if let Some(path) = self.path.clone() {
+                let color = self.color.clone();
+                self.loading = Some(glib::spawn_future_local(async move {
+                    let thumbnail = load_thumbnail(&path, color.as_deref()).await;
+                    WALLPAPER.with_borrow_mut(|cache| {
+                        cache.thumbnail = thumbnail;
+                        cache.loading.take();
+                    });
+                }));
+            }
+        }
+    }
+}
+
 pub(crate) fn prepare_managed_wallpaper(
     pid: Option<String>,
     path: Option<PathBuf>,
@@ -46,22 +142,10 @@ pub(crate) fn prepare_managed_wallpaper(
         if cache.managed_pid == pid && cache.path == path && cache.color == color {
             return;
         }
-        if let Some(task) = cache.loading.take() {
-            task.abort();
-        }
         cache.managed_pid = pid;
-        cache.path = path.clone();
-        cache.color = color.clone();
-        cache.thumbnail = None;
-        if let Some(path) = path {
-            cache.loading = Some(glib::spawn_future_local(async move {
-                let thumbnail = load_thumbnail(&path, color.as_deref()).await;
-                WALLPAPER.with_borrow_mut(|cache| {
-                    cache.thumbnail = thumbnail;
-                    cache.loading.take();
-                });
-            }));
-        }
+        cache.path = path;
+        cache.color = color;
+        cache.reload();
     });
 }
 
@@ -260,11 +344,28 @@ fn edit_name(
     entry.connect_unmap(move |_| save());
 }
 
+pub(crate) struct Preview {
+    pub(crate) widget: gtk::Box,
+    wallpaper_task: glib::JoinHandle<()>,
+    _observation: (Rc<compositor::Live>, Rc<dyn Fn(&compositor::State, Change)>),
+    window: glib::WeakRef<gtk::ApplicationWindow>,
+    focus_handler: Option<glib::SignalHandlerId>,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.wallpaper_task.abort();
+        if let (Some(window), Some(handler)) = (self.window.upgrade(), self.focus_handler.take()) {
+            window.disconnect(handler);
+        }
+    }
+}
+
 pub(crate) fn build(
     window: &gtk::ApplicationWindow,
     monitor: &gdk::Monitor,
     overview: bool,
-) -> gtk::Box {
+) -> Preview {
     let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let cards = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let scroll = gtk::ScrolledWindow::builder()
@@ -322,7 +423,6 @@ pub(crate) fn build(
             }
         }
     });
-    window.connect_unrealize(move |_| wallpaper_task.abort());
 
     let launcher = window.downgrade();
     let app = window
@@ -575,15 +675,21 @@ pub(crate) fn build(
         cached.replace(Some(snapshot));
         rendering.set(false);
     });
-    compositor::observe(window, {
+    let observation = compositor::observe_session({
         let render = render.clone();
         move |state, change| render(state, change)
     });
-    let live = std::rc::Rc::downgrade(&compositor::live());
-    window.connect_focus_widget_notify(move |_| {
+    let live = Rc::downgrade(&observation.0);
+    let focus_handler = window.connect_focus_widget_notify(move |_| {
         if let Some(live) = live.upgrade() {
             live.with_state(|state| render(state, Change::Initial));
         }
     });
-    section
+    Preview {
+        widget: section,
+        wallpaper_task,
+        _observation: observation,
+        window: window.downgrade(),
+        focus_handler: Some(focus_handler),
+    }
 }

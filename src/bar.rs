@@ -601,6 +601,7 @@ pub fn run() -> gtk::glib::ExitCode {
         crate::style::install_panel(&display);
         clipboard::start_watcher(app);
         launcher::install_style(&display);
+        crate::workspace_preview::watch_config(app);
         workspace_dialog::install_style(&display);
         let overview_enabled = std::rc::Rc::new(std::cell::Cell::new(true));
         let overview_search = std::rc::Rc::new(std::cell::Cell::new(true));

@@ -878,9 +878,50 @@ fn build_launcher(
     let dock = dock::widget(&window, ApplicationsButton::Hide, mode);
     dock.set_halign(gtk::Align::Center);
     container.append(&search);
-    let workspaces = crate::workspace_preview::build(&window, monitor, overview);
+    let workspaces = gtk::Box::new(gtk::Orientation::Vertical, 0);
     workspaces.set_margin_top(8);
+    workspaces.set_visible(false);
     container.append(&workspaces);
+    if let Some(action) = app.lookup_action(crate::workspace_preview::SETTINGS_ACTION) {
+        let preview = Rc::new(RefCell::new(None::<crate::workspace_preview::Preview>));
+        let refresh = {
+            let (window, workspaces, monitor, preview) = (
+                window.downgrade(),
+                workspaces.downgrade(),
+                monitor.clone(),
+                preview.clone(),
+            );
+            move |action: &gio::Action| {
+                let (Some(window), Some(workspaces)) = (window.upgrade(), workspaces.upgrade())
+                else {
+                    return;
+                };
+                let enabled = action
+                    .state()
+                    .and_then(|state| state.get::<bool>())
+                    .unwrap_or(false);
+                if enabled && preview.borrow().is_none() {
+                    let view = crate::workspace_preview::build(&window, &monitor, overview);
+                    workspaces.append(&view.widget);
+                    workspaces.set_visible(true);
+                    preview.replace(Some(view));
+                } else if !enabled {
+                    if let Some(view) = preview.take() {
+                        workspaces.remove(&view.widget);
+                    }
+                    workspaces.set_visible(false);
+                }
+            }
+        };
+        refresh(&action);
+        let handler = RefCell::new(Some(action.connect_state_notify(refresh)));
+        window.connect_unrealize(move |_| {
+            if let Some(handler) = handler.take() {
+                action.disconnect(handler);
+            }
+            preview.take();
+        });
+    }
     container.append(&launcher.empty);
     launcher.filter(query);
     load_catalog(&launcher, &search);
@@ -1340,7 +1381,8 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
-    app.connect_startup(|_| {
+    app.connect_startup(|app| {
+        crate::workspace_preview::watch_config(app);
         if let Some(display) = gdk::Display::default() {
             install_style(&display);
         }
