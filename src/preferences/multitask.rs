@@ -229,6 +229,7 @@ fn panel_settings(page: &gtk::Box) {
             "Monitoring: RAM",
             "Monitoring: Upload",
             "Monitoring: Download",
+            "Monitoring: Disk",
         ])
         .enumerate()
     {

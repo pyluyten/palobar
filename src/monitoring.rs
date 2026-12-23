@@ -2,14 +2,17 @@ use crate::config::{read_config, update_config};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::time::{Duration, Instant};
 
-pub(crate) const METRICS: [(&str, &str, &str); 4] = [
+pub(crate) const METRICS: [(&str, &str, &str); 5] = [
     ("cpu", "CPU", "computer-symbolic"),
     ("memory", "Memory", "drive-harddisk-solidstate-symbolic"),
     ("upload", "Upload", "go-up-symbolic"),
     ("download", "Download", "go-down-symbolic"),
+    ("disk", "Disk", "drive-harddisk-symbolic"),
 ];
 
 pub(crate) const DEFAULT_COMMAND: &str = "gnome-system-monitor";
@@ -35,7 +38,7 @@ fn config_file() -> gio::File {
     gio::File::for_path(glib::user_config_dir().join("palobar/config.json"))
 }
 
-fn visibility() -> Result<[bool; 4], String> {
+fn visibility() -> Result<[bool; METRICS.len()], String> {
     let (config, _) = read_config(&config_file()).map_err(|error| error.to_string())?;
     Ok(METRICS.map(|(key, _, _)| config["panel"]["monitoring"][key].as_bool().unwrap_or(true)))
 }
@@ -139,7 +142,12 @@ impl View {
         }
     }
 
-    fn update(&mut self, show: [bool; 4], values: &[String; 4]) {
+    fn update(
+        &mut self,
+        show: [bool; METRICS.len()],
+        values: &[String; METRICS.len()],
+        disk_tooltip: &str,
+    ) {
         let Some(parent) = self.parent.upgrade() else {
             return;
         };
@@ -183,6 +191,11 @@ impl View {
             }
             if let Some((widget, value)) = row {
                 previous = widget.upgrade();
+                if METRICS[index].0 == "disk" {
+                    if let Some(widget) = &previous {
+                        widget.set_tooltip_text(Some(disk_tooltip));
+                    }
+                }
                 if let Some(value) = value.upgrade() {
                     if value.text() != values[index] {
                         value.set_text(&values[index]);
@@ -196,7 +209,7 @@ impl View {
 struct Applet {
     button: glib::WeakRef<gtk::MenuButton>,
     indicators: glib::WeakRef<gtk::Box>,
-    rows: [Option<(glib::WeakRef<gtk::Box>, glib::WeakRef<gtk::Label>)>; 4],
+    rows: [Option<(glib::WeakRef<gtk::Box>, glib::WeakRef<gtk::Label>)>; METRICS.len()],
 }
 
 fn icon(name: &str) -> gtk::Image {
@@ -274,6 +287,7 @@ fn build_applet() -> (gtk::MenuButton, Applet) {
 struct Sample {
     cpu: Option<(u64, u64)>,
     net: Option<(Instant, u64, u64)>,
+    disk: Option<DiskSample>,
 }
 
 fn cpu_counters() -> Option<(u64, u64)> {
@@ -319,6 +333,89 @@ fn network_counters() -> Option<(Instant, u64, u64)> {
     Some((Instant::now(), rx, tx))
 }
 
+struct DiskCounters {
+    read: u64,
+    written: u64,
+    busy_ms: u64,
+}
+
+struct DiskSample {
+    time: Instant,
+    devices: HashMap<OsString, DiskCounters>,
+}
+
+impl DiskSample {
+    fn read() -> Option<Self> {
+        let devices = fs::read_dir("/sys/block")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path().canonicalize().ok()?;
+                // Whole devices only. Stacked and virtual devices can repeat underlying I/O.
+                if path.starts_with("/sys/devices/virtual") {
+                    return None;
+                }
+                let stats = fs::read_to_string(path.join("stat")).ok()?;
+                let mut fields = stats.split_whitespace();
+                let read = fields.nth(2)?.parse().ok()?;
+                let written = fields.nth(3)?.parse().ok()?;
+                let busy_ms = fields.nth(2)?.parse().ok()?;
+                Some((
+                    entry.file_name(),
+                    DiskCounters {
+                        read,
+                        written,
+                        busy_ms,
+                    },
+                ))
+            })
+            .collect();
+        Some(Self {
+            time: Instant::now(),
+            devices,
+        })
+    }
+
+    fn rates(&self, previous: &Self) -> Option<(String, String)> {
+        let seconds = self.time.duration_since(previous.time).as_secs_f64();
+        if seconds == 0.0 {
+            return None;
+        }
+        let (mut read, mut written, mut busiest) = (0u64, 0u64, 0u64);
+        let mut matched = false;
+        for (device, now) in &self.devices {
+            let Some(old) = previous.devices.get(device) else {
+                continue;
+            };
+            let (Some(read_delta), Some(write_delta), Some(busy_delta)) = (
+                now.read.checked_sub(old.read),
+                now.written.checked_sub(old.written),
+                now.busy_ms.checked_sub(old.busy_ms),
+            ) else {
+                continue;
+            };
+            matched = true;
+            read = read.saturating_add(read_delta);
+            written = written.saturating_add(write_delta);
+            busiest = busiest.max(busy_delta);
+        }
+        if !matched {
+            return None;
+        }
+
+        // The kernel reports these counters in 512-byte sectors.
+        let read = rate(read.saturating_mul(512), seconds);
+        let written = rate(written.saturating_mul(512), seconds);
+        let activity = (busiest as f64 / (seconds * 10.0)).min(100.0);
+        Some((
+            format!("↓ {read}  ↑ {written}"),
+            format!(
+                "Disk I/O\nRead: {read}\nWrite: {written}\nBusiest disk: {activity:.0}% active"
+            ),
+        ))
+    }
+}
+
 fn rate(bytes: u64, seconds: f64) -> String {
     let kb = bytes as f64 / seconds / 1000.0;
     if kb >= 1000.0 {
@@ -329,7 +426,7 @@ fn rate(bytes: u64, seconds: f64) -> String {
 }
 
 impl Sample {
-    fn update(&mut self, show: [bool; 4]) -> [String; 4] {
+    fn update(&mut self, show: [bool; METRICS.len()]) -> ([String; METRICS.len()], String) {
         let missing = || "—".to_owned();
         let cpu = show[0].then(cpu_counters).flatten();
         let cpu_text = cpu
@@ -358,41 +455,53 @@ impl Sample {
             },
         );
         self.net = net;
-        [
-            cpu_text.unwrap_or_else(missing),
-            show[1]
-                .then(memory_usage)
-                .flatten()
-                .map_or_else(missing, |value| format!("{value:.0}%")),
-            upload,
-            download,
-        ]
+        let disk = show[4].then(DiskSample::read).flatten();
+        let (disk_text, disk_tooltip) = disk
+            .as_ref()
+            .zip(self.disk.as_ref())
+            .and_then(|(current, previous)| current.rates(previous))
+            .unwrap_or_else(|| (missing(), "Disk I/O".into()));
+        self.disk = disk;
+        (
+            [
+                cpu_text.unwrap_or_else(missing),
+                show[1]
+                    .then(memory_usage)
+                    .flatten()
+                    .map_or_else(missing, |value| format!("{value:.0}%")),
+                upload,
+                download,
+                disk_text,
+            ],
+            disk_tooltip,
+        )
     }
 }
 
 pub(crate) fn start(mut views: Vec<View>) {
-    let mut sample = Sample::default();
-    let mut show = [true; 4];
-    let mut tick = move || {
-        views.retain(|view| view.parent.upgrade().is_some());
-        if views.is_empty() {
-            return glib::ControlFlow::Break;
+    glib::spawn_future_local(async move {
+        let mut sample = Sample::default();
+        let mut show = [true; METRICS.len()];
+        loop {
+            views.retain(|view| view.parent.upgrade().is_some());
+            if views.is_empty() {
+                break;
+            }
+            let result = gio::spawn_blocking(move || {
+                let show = visibility().unwrap_or(show);
+                let values = sample.update(show);
+                (sample, show, values)
+            })
+            .await;
+            let Ok((next_sample, next_show, (values, disk_tooltip))) = result else {
+                break;
+            };
+            sample = next_sample;
+            show = next_show;
+            for view in &mut views {
+                view.update(show, &values, &disk_tooltip);
+            }
+            glib::timeout_future(Duration::from_secs(2)).await;
         }
-        if let Ok(settings) = visibility() {
-            show = settings;
-        }
-        let values = if show.contains(&true) {
-            sample.update(show)
-        } else {
-            sample = Sample::default();
-            [const { String::new() }; 4]
-        };
-        for view in &mut views {
-            view.update(show, &values);
-        }
-        glib::ControlFlow::Continue
-    };
-    if tick().is_continue() {
-        glib::timeout_add_local(Duration::from_secs(2), tick);
-    }
+    });
 }
