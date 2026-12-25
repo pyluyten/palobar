@@ -1,17 +1,25 @@
 use crate::config::{read_config, update_config};
 use glib::variant::ToVariant;
+use gtk::prelude::*;
 use gtk::{gio, glib};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 
 const MAX_FEED_BYTES: usize = 16 * 1024 * 1024;
+const SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
+static AUTOMATIC_SYNC: Mutex<()> = Mutex::new(());
+static AUTOMATIC_ATTEMPTS: LazyLock<Mutex<HashMap<String, SystemTime>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Calendar {
     pub id: String,
@@ -20,9 +28,57 @@ pub(crate) struct Calendar {
     pub enabled: bool,
 }
 
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct CalendarStatus {
     pub calendar: Calendar,
     pub last_sync: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct SyncMetadata {
+    last_sync: SystemTime,
+    cache_modified: SystemTime,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+impl SyncMetadata {
+    fn load(path: &Path) -> Option<Self> {
+        let cache_modified = fs::metadata(path).ok()?.modified().ok()?;
+        let mut metadata = fs::read(path.with_extension("json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .filter(|metadata| metadata.cache_modified == cache_modified)
+            .unwrap_or(Self {
+                last_sync: cache_modified,
+                cache_modified,
+                etag: None,
+                last_modified: None,
+            });
+        metadata.etag = metadata.etag.filter(|value| valid_header_value(value));
+        metadata.last_modified = metadata
+            .last_modified
+            .filter(|value| valid_header_value(value));
+        Some(metadata)
+    }
+
+    fn is_due(&self, now: SystemTime) -> bool {
+        now.duration_since(self.last_sync)
+            .map_or(true, |elapsed| elapsed >= SYNC_INTERVAL)
+    }
+
+    fn save(&self, path: &Path) -> Result<(), String> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| "Could not encode calendar synchronization metadata.")?;
+        save_cache(path.with_extension("json"), &bytes)
+    }
+}
+
+pub(crate) enum SyncResult {
+    Updated(usize),
+    NotModified,
 }
 
 fn config_file() -> gio::File {
@@ -67,17 +123,17 @@ pub(crate) fn load() -> Result<Vec<CalendarStatus>, String> {
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(|calendar| {
-            let last_sync = fs::metadata(cache_path(&calendar.id)?)
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .map(|time| {
-                    chrono::DateTime::<chrono::Local>::from(time)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                });
+            let metadata = SyncMetadata::load(&cache_path(&calendar.id)?);
+            let last_sync = metadata.as_ref().map(|metadata| {
+                chrono::DateTime::<chrono::Local>::from(metadata.last_sync)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            });
             Ok(CalendarStatus {
                 calendar,
                 last_sync,
+                etag: metadata.as_ref().and_then(|metadata| metadata.etag.clone()),
+                last_modified: metadata.and_then(|metadata| metadata.last_modified),
             })
         })
         .collect()
@@ -151,26 +207,31 @@ fn clear_secret(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-// A missing item is already removed. Distinguish it from a locked or unavailable service.
-fn secret_absent(id: &str) -> bool {
-    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
-        return false;
-    };
+// SearchItems reports unlocked and locked matches without requesting an unlock.
+fn secret_items(id: &str) -> Option<(usize, usize)> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
     let attributes = BTreeMap::from([("application", "io.Palobar"), ("calendar", id)]);
-    let result = bus.call_sync(
-        Some("org.freedesktop.secrets"),
-        "/org/freedesktop/secrets",
-        "org.freedesktop.Secret.Service",
-        "SearchItems",
-        Some(&(attributes,).to_variant()),
-        Some(glib::VariantTy::new("(aoao)").unwrap()),
-        gio::DBusCallFlags::NO_AUTO_START,
-        2000,
-        gio::Cancellable::NONE,
-    );
-    result.is_ok_and(|reply| {
-        reply.child_value(0).n_children() == 0 && reply.child_value(1).n_children() == 0
-    })
+    let reply = bus
+        .call_sync(
+            Some("org.freedesktop.secrets"),
+            "/org/freedesktop/secrets",
+            "org.freedesktop.Secret.Service",
+            "SearchItems",
+            Some(&(attributes,).to_variant()),
+            Some(glib::VariantTy::new("(aoao)").unwrap()),
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    Some((
+        reply.child_value(0).n_children(),
+        reply.child_value(1).n_children(),
+    ))
+}
+
+fn secret_absent(id: &str) -> bool {
+    secret_items(id) == Some((0, 0))
 }
 
 fn normalized_url(input: &str) -> Result<String, String> {
@@ -228,15 +289,18 @@ pub(crate) fn set_color(id: &str, color: String) -> Result<(), String> {
 
 pub(crate) fn remove(id: &str) -> Result<(), String> {
     let path = cache_path(id)?;
-    // Keep the configuration until the secret has been removed successfully.
+    let _lock = account_lock(&path)?;
+    // Keep the configuration until the secret and its cache have been removed.
     clear_secret(id)?;
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => {
-            return Err(
-                "Could not delete the calendar cache. Try removing the calendar again.".into(),
-            )
+    for file in [&path, &path.with_extension("json")] {
+        match fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(
+                    "Could not delete the calendar cache. Try removing the calendar again.".into(),
+                )
+            }
         }
     }
     change_calendars(|entries| entries.retain(|entry| entry.id != id))
@@ -287,7 +351,84 @@ fn event_count(bytes: &[u8]) -> Result<usize, String> {
     Ok(events)
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
+#[derive(Default)]
+struct ResponseHeaders {
+    status: u16,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+fn valid_header_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 4096
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+fn response_headers(bytes: &[u8]) -> ResponseHeaders {
+    let mut headers = ResponseHeaders::default();
+    for line in String::from_utf8_lossy(bytes).lines() {
+        if line.starts_with("HTTP/") {
+            // Redirects, proxy CONNECT and informational responses can precede the final response.
+            headers = ResponseHeaders {
+                status: line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_default(),
+                ..Default::default()
+            };
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if !valid_header_value(value) {
+            continue;
+        }
+        if name.eq_ignore_ascii_case("ETag") {
+            headers.etag = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("Last-Modified") {
+            headers.last_modified = Some(value.to_owned());
+        }
+    }
+    headers
+}
+
+fn cache_directory(path: &Path) -> Result<&Path, String> {
+    let parent = path.parent().ok_or("Invalid calendar cache path.")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(|_| "Could not create the calendar cache directory.")?;
+    Ok(parent)
+}
+
+fn account_lock(path: &Path) -> Result<fs::File, String> {
+    cache_directory(path)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path.with_extension("lock"))
+        .map_err(|_| "Could not lock the calendar cache.")?;
+    // The panel and Preferences may be separate processes. Do not remove the lock file.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("A calendar synchronization is already in progress. Try again shortly.".into());
+    }
+    Ok(lock)
+}
+
+fn curl_config_value(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn download(
+    url: &str,
+    metadata: Option<&SyncMetadata>,
+) -> Result<(ResponseHeaders, Vec<u8>), String> {
     let program =
         glib::find_program_in_path("curl").ok_or("Install curl to synchronize calendars.")?;
     let mut child = Command::new(program)
@@ -311,19 +452,39 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
             "--globoff",
             "--config",
             "-",
+            "--dump-header",
+            "/dev/stderr",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Could not start the calendar download.")?;
-    // Send the private URL through stdin, not the process arguments or logs.
-    let escaped = url.replace('\\', "\\\\").replace('"', "\\\"");
-    let write = child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("url = \"{escaped}\"\n").as_bytes());
+    // Drain response headers concurrently so even a large header cannot block the body pipe.
+    let headers = child.stderr.take().unwrap();
+    let header_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        headers
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    // Keep the private URL and validators out of process arguments and logs.
+    let mut config = format!("url = {}\n", curl_config_value(url));
+    if let Some(metadata) = metadata {
+        for (name, value) in [
+            ("If-None-Match", &metadata.etag),
+            ("If-Modified-Since", &metadata.last_modified),
+        ] {
+            if let Some(value) = value.as_deref().filter(|value| valid_header_value(value)) {
+                config.push_str(&format!(
+                    "header = {}\n",
+                    curl_config_value(&format!("{name}: {value}"))
+                ));
+            }
+        }
+    }
+    let write = child.stdin.take().unwrap().write_all(config.as_bytes());
     let mut bytes = Vec::new();
     let read = child
         .stdout
@@ -334,26 +495,27 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     if read.is_err() || bytes.len() > MAX_FEED_BYTES {
         let _ = child.kill();
         let _ = child.wait();
+        let _ = header_reader.join();
         return Err("The calendar download failed or exceeded the 16 MiB size limit.".into());
     }
-    let status = child
-        .wait()
-        .map_err(|_| "Could not download the calendar.")?;
+    let status = child.wait();
+    let raw_headers = header_reader
+        .join()
+        .ok()
+        .and_then(Result::ok)
+        .filter(|bytes| bytes.len() <= 1024 * 1024)
+        .ok_or("Could not read the calendar response headers.")?;
+    let status = status.map_err(|_| "Could not download the calendar.")?;
     if write.is_err() || !status.success() {
         return Err(
             "Could not download the calendar. Check the URL and network connection.".into(),
         );
     }
-    Ok(bytes)
+    Ok((response_headers(&raw_headers), bytes))
 }
 
 fn save_cache(path: PathBuf, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid calendar cache path.")?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|_| "Could not create the calendar cache directory.")?;
+    let parent = cache_directory(&path)?;
     let temporary = parent.join(format!("{}.tmp", glib::uuid_string_random()));
     let result = (|| -> std::io::Result<()> {
         let mut file = OpenOptions::new()
@@ -371,13 +533,127 @@ fn save_cache(path: PathBuf, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn sync(id: &str) -> Result<usize, String> {
+fn apply_response(
+    path: &Path,
+    previous: Option<SyncMetadata>,
+    headers: ResponseHeaders,
+    bytes: &[u8],
+) -> Result<SyncResult, String> {
+    let (metadata, result) = match headers.status {
+        200 => {
+            let count = event_count(bytes)?;
+            save_cache(path.to_owned(), bytes)?;
+            let cache_modified = fs::metadata(path)
+                .and_then(|metadata| metadata.modified())
+                .map_err(|_| "Could not inspect the calendar cache.")?;
+            (
+                SyncMetadata {
+                    last_sync: SystemTime::now(),
+                    cache_modified,
+                    etag: headers.etag,
+                    last_modified: headers.last_modified,
+                },
+                SyncResult::Updated(count),
+            )
+        }
+        304 => {
+            let mut metadata = previous
+                .filter(|metadata| metadata.etag.is_some() || metadata.last_modified.is_some())
+                .ok_or("The server returned Not Modified without a valid local calendar.")?;
+            metadata.last_sync = SystemTime::now();
+            if headers.etag.is_some() {
+                metadata.etag = headers.etag;
+            }
+            if headers.last_modified.is_some() {
+                metadata.last_modified = headers.last_modified;
+            }
+            (metadata, SyncResult::NotModified)
+        }
+        _ => {
+            return Err(format!(
+                "Unexpected calendar HTTP status: {}.",
+                headers.status
+            ))
+        }
+    };
+    metadata.save(path)?;
+    Ok(result)
+}
+
+fn sync_account(id: &str, automatic: bool) -> Result<Option<SyncResult>, String> {
     let path = cache_path(id)?;
+    let _lock = account_lock(&path)?;
+    let (config, _) = read_config(&config_file()).map_err(|error| error.to_string())?;
+    if !calendars(&config)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|calendar| calendar.id == id && calendar.enabled)
+    {
+        return Ok(None);
+    }
+    let previous = SyncMetadata::load(&path);
+    if automatic {
+        let now = SystemTime::now();
+        if previous
+            .as_ref()
+            .is_some_and(|metadata| !metadata.is_due(now))
+        {
+            return Ok(None);
+        }
+        let mut attempts = AUTOMATIC_ATTEMPTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        attempts.retain(|_, time| {
+            now.duration_since(*time)
+                .is_ok_and(|elapsed| elapsed < SYNC_INTERVAL)
+        });
+        if attempts.contains_key(id) || !secret_items(id).is_some_and(|(unlocked, _)| unlocked > 0)
+        {
+            return Ok(None);
+        }
+        attempts.insert(id.to_owned(), now);
+    }
     let url = lookup_secret(id)?;
-    let bytes = download(&url)?;
-    let count = event_count(&bytes)?;
-    save_cache(path, &bytes)?;
-    Ok(count)
+    let (headers, bytes) = download(&url, previous.as_ref())?;
+    apply_response(&path, previous, headers, &bytes).map(Some)
+}
+
+pub(crate) fn sync(id: &str) -> Result<SyncResult, String> {
+    sync_account(id, false)?.ok_or_else(|| "The calendar is disabled or was removed.".into())
+}
+
+pub(crate) fn sync_due() -> bool {
+    let Ok(_batch) = AUTOMATIC_SYNC.try_lock() else {
+        return false;
+    };
+    let Ok((config, _)) = read_config(&config_file()) else {
+        return false;
+    };
+    let Ok(entries) = calendars(&config) else {
+        return false;
+    };
+    let mut updated = false;
+    for calendar in entries.into_iter().filter(|calendar| calendar.enabled) {
+        match sync_account(&calendar.id, true) {
+            Ok(Some(SyncResult::Updated(_))) => updated = true,
+            Ok(_) => {}
+            Err(error) => {
+                // Errors never contain the private feed URL.
+                eprintln!("[calendars] Automatic synchronization: {error}");
+            }
+        }
+    }
+    updated
+}
+
+pub(crate) fn start(app: &gtk::Application) {
+    let task = glib::spawn_future_local(async {
+        loop {
+            let _ = gio::spawn_blocking(sync_due).await;
+            glib::timeout_future(SYNC_INTERVAL).await;
+        }
+    });
+    app.connect_shutdown(move |_| task.abort());
 }
 
 #[cfg(test)]
@@ -422,6 +698,88 @@ mod tests {
         })();
         fs::remove_dir_all(directory).unwrap();
         result.unwrap();
+    }
+
+    #[test]
+    fn reads_only_final_response_validators() {
+        let headers = response_headers(b"HTTP/1.1 302 Found\r\nETag: \"redirect\"\r\nLast-Modified: old\r\n\r\nHTTP/2 200\r\neTag: W/\"current\"\r\nLAST-MODIFIED: Fri, 25 Dec 2026 10:00:00 GMT\r\n\r\n");
+        assert_eq!(headers.status, 200);
+        assert_eq!(headers.etag.as_deref(), Some("W/\"current\""));
+        assert_eq!(
+            headers.last_modified.as_deref(),
+            Some("Fri, 25 Dec 2026 10:00:00 GMT")
+        );
+        let headers =
+            response_headers(b"HTTP/1.1 302 Found\r\nETag: old\r\n\r\nHTTP/2 304\r\n\r\n");
+        assert_eq!(headers.status, 304);
+        assert!(headers.etag.is_none());
+        assert!(!valid_header_value("value\r\ninjected: header"));
+        assert_eq!(
+            curl_config_value("If-None-Match: W/\"current\""),
+            "\"If-None-Match: W/\\\"current\\\"\""
+        );
+    }
+
+    #[test]
+    fn conditional_response_preserves_feed_and_refreshes_sync_time() {
+        let directory = std::env::temp_dir().join(format!(
+            "palobar-calendar-test-{}",
+            glib::uuid_string_random()
+        ));
+        let path = directory.join("calendar.ics");
+        let body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n";
+        let headers = ResponseHeaders {
+            status: 200,
+            etag: Some("\"v1\"".into()),
+            last_modified: Some("Fri, 25 Dec 2026 10:00:00 GMT".into()),
+        };
+        assert!(matches!(
+            apply_response(&path, None, headers, body),
+            Ok(SyncResult::Updated(0))
+        ));
+        let mut metadata = SyncMetadata::load(&path).unwrap();
+        let modified = metadata.cache_modified;
+        metadata.last_sync = SystemTime::now() - SYNC_INTERVAL;
+        metadata.save(&path).unwrap();
+        assert!(metadata.is_due(SystemTime::now()));
+        assert!(matches!(
+            apply_response(
+                &path,
+                Some(metadata),
+                ResponseHeaders {
+                    status: 304,
+                    ..Default::default()
+                },
+                b""
+            ),
+            Ok(SyncResult::NotModified)
+        ));
+        let metadata = SyncMetadata::load(&path).unwrap();
+        assert_eq!(metadata.cache_modified, modified);
+        assert_eq!(metadata.etag.as_deref(), Some("\"v1\""));
+        assert!(metadata.last_modified.is_some());
+        assert!(!metadata.is_due(SystemTime::now()));
+        assert_eq!(fs::read(&path).unwrap(), body);
+        assert!(apply_response(
+            &path,
+            Some(metadata.clone()),
+            ResponseHeaders {
+                status: 200,
+                ..Default::default()
+            },
+            b"invalid"
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), body);
+        assert_eq!(
+            SyncMetadata::load(&path).unwrap().last_sync,
+            metadata.last_sync
+        );
+        let lock = account_lock(&path).unwrap();
+        assert!(account_lock(&path).is_err());
+        drop(lock);
+        assert!(account_lock(&path).is_ok());
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

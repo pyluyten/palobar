@@ -164,16 +164,18 @@ impl Month {
         }
     }
 
-    fn refresh(self: &Rc<Self>) {
+    fn refresh(self: &Rc<Self>, clear: bool) {
         let first = self.first_day();
         let Some(end) = first.checked_add_days(Days::new(42)) else {
             return;
         };
         let request = self.request.get().wrapping_add(1);
         self.request.set(request);
-        self.events.replace(None);
-        self.draw();
-        self.draw_agenda();
+        if clear {
+            self.events.replace(None);
+            self.draw();
+            self.draw_agenda();
+        }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || events::load(first, end)).await;
@@ -223,7 +225,18 @@ pub(super) fn widget() -> gtk::Box {
         events: RefCell::new(None),
         request: Cell::new(0),
     });
-    state.refresh();
+    state.refresh(true);
+    let weak = Rc::downgrade(&state);
+    glib::spawn_future_local(async move {
+        if gio::spawn_blocking(crate::online_accounts::sync_due)
+            .await
+            .unwrap_or(false)
+        {
+            if let Some(state) = weak.upgrade() {
+                state.refresh(false);
+            }
+        }
+    });
     for (button, next) in [(previous, false), (next, true)] {
         let state = state.clone();
         button.connect_clicked(move |_| {
@@ -241,7 +254,7 @@ pub(super) fn widget() -> gtk::Box {
                 } else {
                     target
                 });
-                state.refresh();
+                state.refresh(true);
             }
         });
     }

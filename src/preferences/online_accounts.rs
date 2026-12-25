@@ -2,7 +2,9 @@ use super::label;
 use crate::online_accounts::{self, CalendarStatus};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 enum Action {
     Load,
@@ -19,7 +21,7 @@ impl Action {
             Self::Load => Ok(String::new()),
             Self::Add(name, url, color) => {
                 online_accounts::add(name, url, color)?;
-                Ok("Calendar added. Select Sync to download its events.".into())
+                Ok("Calendar added. It will synchronize automatically, or select Sync to download now.".into())
             }
             Self::Enable(id, enabled) => {
                 online_accounts::set_enabled(&id, enabled)?;
@@ -29,12 +31,14 @@ impl Action {
                 online_accounts::set_color(&id, color)?;
                 Ok(String::new())
             }
-            Self::Sync(id) => {
-                let count = online_accounts::sync(&id)?;
-                Ok(format!(
+            Self::Sync(id) => match online_accounts::sync(&id)? {
+                online_accounts::SyncResult::Updated(count) => Ok(format!(
                     "Calendar synchronized. {count} event entries downloaded."
-                ))
-            }
+                )),
+                online_accounts::SyncResult::NotModified => {
+                    Ok("Calendar synchronized. No changes.".into())
+                }
+            },
             Self::Remove(id) => {
                 online_accounts::remove(&id)?;
                 Ok("Calendar removed.".into())
@@ -50,6 +54,8 @@ struct Page {
     dependencies: glib::WeakRef<gtk::Label>,
     name: glib::WeakRef<gtk::Entry>,
     url: glib::WeakRef<gtk::PasswordEntry>,
+    entries: RefCell<Option<Vec<CalendarStatus>>>,
+    generation: Cell<u64>,
 }
 
 impl Page {
@@ -60,6 +66,7 @@ impl Page {
         if !controls.is_sensitive() {
             return;
         }
+        self.generation.set(self.generation.get().wrapping_add(1));
         controls.set_sensitive(false);
         if let Some(status) = self.status.upgrade() {
             status.set_text("Working…");
@@ -100,7 +107,11 @@ impl Page {
                 }
             }
             match entries {
-                Ok(entries) => page.render(entries),
+                Ok(entries) => {
+                    // Restore controls after a rejected edit, even when persisted values are unchanged.
+                    page.entries.replace(None);
+                    page.render(entries);
+                }
                 Err(error) => {
                     status.set_text(&format!("Could not load calendars. {error}"));
                     return;
@@ -110,7 +121,27 @@ impl Page {
         });
     }
 
+    async fn refresh(self: &Rc<Self>) {
+        let Some(controls) = self.controls.upgrade() else {
+            return;
+        };
+        if !controls.is_sensitive() {
+            return;
+        }
+        let generation = self.generation.get();
+        let result = gio::spawn_blocking(online_accounts::load).await;
+        if self.generation.get() == generation && controls.is_sensitive() {
+            if let Ok(Ok(entries)) = result {
+                self.render(entries);
+            }
+        }
+    }
+
     fn render(self: &Rc<Self>, entries: Vec<CalendarStatus>) {
+        if self.entries.borrow().as_ref() == Some(&entries) {
+            return;
+        }
+        self.entries.replace(Some(entries.clone()));
         let Some(list) = self.list.upgrade() else {
             return;
         };
@@ -137,6 +168,14 @@ impl Page {
                 |date| format!("Last synchronized: {date}"),
             );
             info.append(&label(&sync_status, "prefs-muted"));
+            for (name, value) in [("ETag", entry.etag), ("Last-Modified", entry.last_modified)] {
+                if let Some(value) = value {
+                    let metadata = label(&format!("{name}: {value}"), "prefs-muted");
+                    metadata.set_selectable(true);
+                    metadata.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    info.append(&metadata);
+                }
+            }
             row.append(&info);
             let enabled = gtk::Switch::builder()
                 .active(calendar.enabled)
@@ -198,7 +237,7 @@ pub(super) fn build() -> gtk::ScrolledWindow {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.add_css_class("prefs-page-body");
     content.append(&label("Calendars", "prefs-group-title"));
-    content.append(&label("Subscribe to read-only online calendars using an iCalendar (ICS) URL. Private URLs are stored in your password keyring.", "prefs-muted"));
+    content.append(&label("Subscribe to read-only online calendars using an iCalendar (ICS) URL. Enabled calendars synchronize every 30 minutes. Private URLs are stored in your password keyring.", "prefs-muted"));
     let dependencies = label("", "prefs-muted");
     dependencies.set_visible(false);
     content.append(&dependencies);
@@ -249,6 +288,8 @@ pub(super) fn build() -> gtk::ScrolledWindow {
         dependencies: dependencies.downgrade(),
         name: name.downgrade(),
         url: url.downgrade(),
+        entries: RefCell::new(None),
+        generation: Cell::new(0),
     });
     add.connect_clicked({
         let page = page.clone();
@@ -260,7 +301,26 @@ pub(super) fn build() -> gtk::ScrolledWindow {
             ))
         }
     });
-    content.connect_map(move |_| page.run(Action::Load));
+    let refresh_task = Rc::new(RefCell::new(None::<glib::JoinHandle<()>>));
+    content.connect_map({
+        let refresh_task = refresh_task.clone();
+        move |_| {
+            page.run(Action::Load);
+            let page = Rc::downgrade(&page);
+            refresh_task.replace(Some(glib::spawn_future_local(async move {
+                loop {
+                    glib::timeout_future(Duration::from_secs(5)).await;
+                    let Some(page) = page.upgrade() else { break };
+                    page.refresh().await;
+                }
+            })));
+        }
+    });
+    content.connect_unmap(move |_| {
+        if let Some(task) = refresh_task.borrow_mut().take() {
+            task.abort();
+        }
+    });
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)

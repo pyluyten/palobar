@@ -626,6 +626,7 @@ pub fn run() -> gtk::glib::ExitCode {
         }
         crate::session_services::start(app);
         crate::autostart::start();
+        crate::online_accounts::start(app);
         crate::polkit_agent::start(app);
         if matches!(compositor::detected_kind(), Some(compositor::Kind::Niri)) {
             crate::shortcut_portal::launch();
