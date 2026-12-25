@@ -1,0 +1,5 @@
+.lock-time { font-weight: 400; }
+.lock-date { font-weight: 400; }
+.lock-avatar { background-color: alpha(white, 0.20); border-color: alpha(white, 0.40); }
+.lock-entry { background: alpha(white, 0.23); border-radius: 12px; border-color: alpha(white, 0.35); }
+.lock-entry:focus-within { border-color: @palobar_accent; background: alpha(white, 0.28); }

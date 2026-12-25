@@ -552,6 +552,7 @@ fn build_bar(
 }
 
 pub fn run() -> gtk::glib::ExitCode {
+    crate::style::prepare();
     let app = Application::builder().application_id(APP_ID).build();
     quick_settings::register_panel_action(&app);
     crate::screenshot::register_panel_action(&app);

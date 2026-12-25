@@ -1182,6 +1182,7 @@ fn follow_color_scheme(app: &gtk::Application) {
 }
 
 pub fn run() -> glib::ExitCode {
+    crate::style::prepare();
     let app = gtk::Application::builder()
         .application_id(PREFERENCES_APP_ID)
         .build();
@@ -1200,6 +1201,7 @@ pub fn run() -> glib::ExitCode {
 }
 
 pub fn run_global_shortcuts() -> glib::ExitCode {
+    crate::style::prepare();
     let app = gtk::Application::builder()
         .application_id("io.Palobar.GlobalShortcuts")
         .build();

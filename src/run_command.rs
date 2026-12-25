@@ -2,8 +2,8 @@ use crate::history;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use gtk::{
-    Application, ApplicationWindow, Box as GtkBox, CssProvider, Entry, EntryIconPosition,
-    EventControllerKey, GestureClick, Label, ListBox, ListBoxRow, Orientation, SelectionMode,
+    Application, ApplicationWindow, Box as GtkBox, Entry, EntryIconPosition, EventControllerKey,
+    GestureClick, Label, ListBox, ListBoxRow, Orientation, SelectionMode,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
@@ -518,49 +518,18 @@ fn build_window_on_monitor(app: &Application, monitor: Option<&gdk::Monitor>) {
     }));
 }
 
-fn install_style(app: &Application) {
+fn install_style(_: &Application) {
     if let Some(display) = gdk::Display::default() {
-        if crate::style::install(
+        crate::style::install(
             &display,
             "run_command.css",
             include_str!("css/run_command.css"),
-        ) {
-            return;
-        }
-
-        if let Some(settings) = gtk::gio::SettingsSchemaSource::default()
-            .and_then(|source| source.lookup("org.gnome.desktop.interface", true))
-            .filter(|schema| schema.has_key("accent-color"))
-            .map(|schema| {
-                gtk::gio::Settings::new_full(&schema, None::<&gtk::gio::SettingsBackend>, None)
-            })
-        {
-            let accent_provider = CssProvider::new();
-            let update_accent = |settings: &gtk::gio::Settings, provider: &CssProvider| {
-                let accent = crate::style::accent_color(settings);
-                provider.load_from_data(&format!(
-                    "entry.run-command-entry:focus-within {{ border-color: {accent}; }}
-                     entry.run-command-terminal image {{ color: {accent}; }}"
-                ));
-            };
-            update_accent(&settings, &accent_provider);
-            let provider_copy = accent_provider.clone();
-            settings.connect_changed(Some("accent-color"), move |settings, _| {
-                update_accent(settings, &provider_copy);
-            });
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &accent_provider,
-                gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
-            );
-            app.connect_shutdown(move |_| {
-                let _ = &settings;
-            });
-        }
+        );
     }
 }
 
 pub fn run() -> gtk::glib::ExitCode {
+    crate::style::prepare();
     let app = Application::builder().application_id(APP_ID).build();
     app.connect_startup(install_style);
     app.connect_activate(build_window);

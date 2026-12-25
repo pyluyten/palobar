@@ -1,0 +1,7 @@
+.prefs-sidebar { background: mix(@theme_bg_color, @palobar_accent, 0.08); border-right-color: alpha(@palobar_accent, 0.20); }
+.prefs-navigation row { border-radius: 999px; }
+.prefs-navigation row:selected { background: alpha(@palobar_accent, 0.24); color: @theme_fg_color; }
+.prefs-group { background: mix(@theme_base_color, @palobar_accent, 0.035); border-radius: 20px; border-color: alpha(@palobar_accent, 0.15); box-shadow: none; }
+.prefs-btn { border-radius: 999px; }
+.prefs-style-card.selected { border-color: @palobar_accent; }
+.prefs-notification-switch:checked { background-color: @palobar_accent; }

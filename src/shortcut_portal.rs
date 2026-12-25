@@ -48,6 +48,7 @@ pub(crate) fn run() -> glib::ExitCode {
         eprintln!("[shortcut portal] This backend requires Niri.");
         return glib::ExitCode::FAILURE;
     }
+    crate::style::prepare();
     let app = gtk::Application::builder().application_id(APP_ID).build();
     let hold = Rc::new(RefCell::new(None));
     app.connect_startup({

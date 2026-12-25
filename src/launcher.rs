@@ -1377,6 +1377,7 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
             "panel D-Bus request unavailable; starting standalone launcher"
         ));
     }
+    crate::style::prepare();
     let app = gtk::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

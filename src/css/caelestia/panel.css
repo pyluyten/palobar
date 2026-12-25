@@ -1,0 +1,26 @@
+/* Rounded, accent-tinted surfaces with a subdued violet night palette. */
+window.panel-window, window.quick-settings-window, window.date-menu-window, window.clipboard-window { color: #e5e1f1; }
+.panel { background: rgba(19, 19, 28, 0.96); border-bottom-color: alpha(@palobar_accent, 0.25); border-radius: 0 0 14px 14px; }
+.panel-button, .monitoring-button > button, .keyboard-layout-button > button { color: #e5e1f1; }
+.panel-button.open, .panel-button:hover { background: alpha(@palobar_accent, 0.18); }
+.workspaces { background: #292737; }
+.workspace-dot { background: #77718d; }
+.workspace-pill.focused .workspace-dot, .wayland-workspaces .active .workspace-dot { background: @palobar_accent; }
+.qs-card, .date-menu-card, .clipboard-drawer, .notification-toast-card, .capture-card {
+  background: #21212e; color: #e5e1f1; border-color: alpha(@palobar_accent, 0.25); border-radius: 28px;
+  box-shadow: 0 10px 24px alpha(black, 0.42);
+}
+.qs-circle-btn, .qs-toggle-pill, .qs-mini-pill, .qs-split-tile, .date-button, .clipboard-clear-btn { background: #333145; color: #e5e1f1; }
+.qs-card button.active, .qs-split-tile.active, .date-button.active, .date-grid-day:checked { background: @palobar_accent; color: white; }
+.qs-card button:hover, .date-button:hover, .clipboard-item:hover { background: alpha(@palobar_accent, 0.20); }
+.qs-card .qs-split-tile > button { background: transparent; }
+.qs-card .qs-split-tile > button:hover { background: alpha(white, 0.12); }
+.qs-submenu, .date-notification-item { background: #191925; border-radius: 18px; }
+.date-media-card, .date-notification-group, .date-event-row, .clipboard-item { background: #2e2c3e; border-radius: 18px; }
+.date-grid-day { border-radius: 999px; }
+.date-menu-weekday, .date-muted, .qs-toggle-subtitle, .qs-ap-strength { color: #bcb6d0; }
+.clipboard-search { background: #333145; border-radius: 999px; }
+.clipboard-search:focus-within { border-color: @palobar_accent; }
+popover.monitoring-menu > contents, popover.monitoring-menu > arrow,
+popover.keyboard-layout-menu > contents, popover.keyboard-layout-menu > arrow { background: #21212e; border-color: #403c51; color: #e5e1f1; }
+.qs-card button.active:hover, .date-button.active:hover { background: shade(@palobar_accent, 0.90); }

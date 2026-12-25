@@ -1,0 +1,8 @@
+window.standalone-dock { color: @theme_fg_color; }
+.dock { background: alpha(@theme_bg_color, 0.76); border: 1px solid alpha(@theme_fg_color, 0.15); border-radius: 25px; padding: 9px 16px; }
+.dock-item { background: transparent; color: @theme_fg_color; border-radius: 16px; }
+.dock-item:hover { background: alpha(@theme_fg_color, 0.11); }
+.dock-dot { background: @theme_fg_color; }
+.dock-menu > contents, .dock-menu > arrow { background: @theme_bg_color; color: @theme_fg_color; }
+.dock-menu button { background: transparent; color: @theme_fg_color; }
+.dock-menu button:hover { background: alpha(@theme_fg_color, 0.11); }

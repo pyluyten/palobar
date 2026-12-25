@@ -1,0 +1,5 @@
+.dock { background: rgba(40, 44, 48, 0.93); border-color: alpha(white, 0.08); border-radius: 27px; }
+.dock-item { background: #373c41; border-radius: 18px; }
+.dock-item:hover { background: alpha(@palobar_accent, 0.28); }
+.dock-dot { background: @palobar_accent; }
+.dock-menu > contents, .dock-menu > arrow { background: #282c30; }

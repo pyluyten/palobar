@@ -1,0 +1,23 @@
+/* Orchis-inspired Material surfaces. */
+.panel { background: rgba(32, 35, 38, 0.96); border-bottom-color: alpha(@palobar_accent, 0.40); }
+.panel-button.open, .workspaces:hover { background: alpha(@palobar_accent, 0.25); }
+.workspace-pill.focused .workspace-dot, .wayland-workspaces .active .workspace-dot { background: @palobar_accent; }
+.qs-card, .date-menu-card, .clipboard-drawer, .notification-toast-card, .capture-card {
+  background: #282c30;
+  border-color: alpha(white, 0.09);
+  border-radius: 24px;
+  box-shadow: 0 6px 20px alpha(black, 0.35);
+}
+.qs-circle-btn, .qs-toggle-pill, .qs-mini-pill, .qs-split-tile, .date-button, .clipboard-clear-btn { background: #373c41; }
+.qs-card button.active, .qs-split-tile.active, .date-button.active, .date-grid-day:checked { background: @palobar_accent; }
+.qs-card button:hover, .date-button:hover, .clipboard-item:hover { background: #41474c; }
+.qs-card .qs-split-tile > button { background: transparent; }
+.qs-card .qs-split-tile > button:hover { background: alpha(white, 0.12); }
+.qs-submenu, .date-notification-item { background: #202428; border-radius: 16px; }
+.date-media-card, .date-notification-group, .date-event-row, .clipboard-item { background: #33383d; border-radius: 16px; }
+.date-grid-day { border-radius: 999px; }
+.clipboard-search { border-radius: 999px; background: #373c41; }
+.clipboard-search:focus-within { border-color: @palobar_accent; }
+popover.monitoring-menu > contents, popover.monitoring-menu > arrow,
+popover.keyboard-layout-menu > contents, popover.keyboard-layout-menu > arrow { background: #282c30; border-color: #44494d; }
+.qs-card button.active:hover, .date-button.active:hover { background: shade(@palobar_accent, 0.90); }

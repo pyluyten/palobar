@@ -1,0 +1,10 @@
+window.launcher-window { background: rgba(27, 31, 35, 0.95); }
+.launcher-search { background: #373c41; border: 1px solid transparent; }
+.launcher-search:focus-within { background: #373c41; border-color: @palobar_accent; }
+.launcher-flow-child { border-radius: 20px; }
+.launcher-flow-child:selected, .launcher-flow-child:focus { background: alpha(@palobar_accent, 0.24); outline-color: @palobar_accent; }
+.launcher-dot.active { background: @palobar_accent; }
+.workspace-preview-name { background: alpha(white, 0.08); border-radius: 10px; }
+.workspace-preview { border-radius: 12px; }
+.workspace-preview.active { border-color: @palobar_accent; }
+window.overview-capture-window { background: rgba(27, 31, 35, 0.32); }

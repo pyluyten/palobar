@@ -733,6 +733,7 @@ pub fn run(args: &[OsString]) -> glib::ExitCode {
             return glib::ExitCode::SUCCESS;
         }
     }
+    crate::style::prepare();
     let app = gtk::Application::builder()
         .application_id("io.Palobar.Workspaces")
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

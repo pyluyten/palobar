@@ -1,0 +1,40 @@
+/* Translucent neutral surfaces that follow GTK's light or dark palette. */
+window.panel-window, window.quick-settings-window, window.date-menu-window,
+window.clipboard-window { color: @theme_fg_color; }
+.panel { background: alpha(@theme_bg_color, 0.94); border-bottom-color: alpha(@theme_fg_color, 0.10); }
+.panel-button, .monitoring-button > button, .keyboard-layout-button > button { color: @theme_fg_color; }
+.panel-button:hover, .panel-button.open, .workspaces:hover { background: alpha(@theme_fg_color, 0.12); }
+.workspace-dot { background: alpha(@theme_fg_color, 0.34); }
+.workspace-pill:hover .workspace-dot, .workspace-pill.active .workspace-dot { background: alpha(@theme_fg_color, 0.65); }
+.workspace-pill.focused .workspace-dot, .wayland-workspaces .active .workspace-dot { background: @theme_fg_color; }
+.qs-card, .date-menu-card, .clipboard-drawer, .notification-toast-card, .capture-card {
+  background: alpha(@theme_bg_color, 0.97);
+  color: @theme_fg_color;
+  border: 1px solid alpha(@theme_fg_color, 0.16);
+  border-radius: 20px;
+  box-shadow: 0 10px 24px alpha(black, 0.25);
+}
+.qs-circle-btn, .qs-icon-btn, .qs-chevron-btn, .qs-toggle-pill, .qs-mini-pill, .qs-ap-item, .qs-power-item, .date-button,
+.clipboard-select-btn, .clipboard-clear-btn, .clipboard-remove-btn, .date-grid-day { color: @theme_fg_color; }
+.qs-circle-btn, .qs-toggle-pill, .qs-mini-pill, .qs-split-tile, .date-button, .clipboard-clear-btn { background: alpha(@theme_fg_color, 0.09); }
+.qs-card button:hover, .date-button:hover, .clipboard-item:hover, .date-grid-day:hover { background: alpha(@theme_fg_color, 0.14); }
+.qs-card button.active, .qs-split-tile.active, .date-button.active, .date-grid-day:checked { background: @palobar_accent; color: white; }
+.qs-card .qs-split-tile > button { background: transparent; }
+.qs-card .qs-split-tile > button:hover { background: alpha(@theme_fg_color, 0.10); }
+.qs-split-tile.active > button, .qs-split-tile.active .qs-toggle-subtitle { color: white; }
+.qs-slider trough { background: alpha(@theme_fg_color, 0.20); }
+.qs-submenu, .date-notification-item { background: alpha(@theme_fg_color, 0.06); }
+.qs-toggle-subtitle, .qs-ap-strength, .date-menu-weekday, .date-muted, .date-notification-body, .date-grid-day.adjacent,
+.clipboard-meta, .clipboard-status, .clipboard-search image, .clipboard-search placeholder { color: alpha(@theme_fg_color, 0.70); }
+.date-media-card, .date-notification-group, .date-event-row, .clipboard-item { background: alpha(@theme_fg_color, 0.065); border-radius: 14px; }
+.clipboard-search { color: @theme_fg_color; background: alpha(@theme_fg_color, 0.09); border-color: alpha(@theme_fg_color, 0.12); }
+.clipboard-search:focus-within { border-color: @palobar_accent; }
+.clipboard-clear-btn:hover, .clipboard-remove-btn:hover { color: @theme_fg_color; background: alpha(@theme_fg_color, 0.14); }
+popover.monitoring-menu > contents, popover.monitoring-menu > arrow,
+popover.keyboard-layout-menu > contents, popover.keyboard-layout-menu > arrow { background: @theme_bg_color; color: @theme_fg_color; border-color: alpha(@theme_fg_color, 0.15); }
+.keyboard-layout-menu button.flat { color: @theme_fg_color; }
+.notification-toast-card button.notification-toast-dismiss { color: alpha(@theme_fg_color, 0.65); }
+.notification-toast-card button.notification-toast-dismiss:hover, .notification-toast-card button.notification-toast-dismiss:active { color: @theme_fg_color; background: alpha(@theme_fg_color, 0.14); }
+button.capture-shutter { border-color: @theme_fg_color; box-shadow: inset 0 0 0 3px @theme_bg_color, inset 0 0 0 20px @theme_fg_color; }
+.qs-card button.active:hover, .date-button.active:hover { background: shade(@palobar_accent, 0.90); }
+.date-grid-day:checked { color: white; }

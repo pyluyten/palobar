@@ -1,0 +1,4 @@
+.workspace-dialog { background: rgba(27, 31, 35, 0.5); border-radius: 24px; }
+.workspace-dialog-row { background: #282c30; border-radius: 16px; border-color: alpha(white, 0.08); }
+.workspace-dialog button.workspace-dialog-button, .workspace-dialog button.workspace-window-tile { background: #373c41; border-radius: 12px; }
+.workspace-dialog button.workspace-dialog-button:hover, .workspace-dialog button.workspace-window-tile:hover { background: alpha(@palobar_accent, 0.25); }

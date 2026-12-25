@@ -1,3 +1,5 @@
+@define-color palobar_accent #3584e4;
+
 window.run-command-overlay {
   background-color: rgba(22, 22, 26, 0.90);
   color: #f6f5f4;
@@ -17,7 +19,7 @@ entry.run-command-entry {
 
 entry.run-command-entry:focus-within {
   background: rgba(255, 255, 255, 0.16);
-  border-color: #3584e4;
+  border-color: @palobar_accent;
   outline: none;
 }
 
@@ -41,3 +43,5 @@ entry.run-command-entry placeholder { color: rgba(246, 245, 244, 0.65); }
 .run-completion-row:hover { background-color: rgba(255, 255, 255, 0.12); }
 
 .run-completion-label { font-family: monospace; font-size: 13px; }
+
+entry.run-command-terminal image { color: @palobar_accent; }

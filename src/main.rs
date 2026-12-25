@@ -257,6 +257,7 @@ fn toggle_popup(
             return glib::ExitCode::SUCCESS;
         }
     }
+    crate::style::prepare();
     let app = gtk::Application::builder()
         .application_id(application_id)
         .build();

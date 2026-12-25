@@ -466,13 +466,27 @@ fn wallpaper(page: &gtk::Box, window: &gtk::ApplicationWindow, status: &gtk::Lab
 }
 
 fn custom_styles(page: &gtk::Box) {
+    use crate::style::{self, Theme, ThemeSettings};
+
+    page.append(&label("Palobar Theme", "prefs-group-title"));
+    let group = section_group(page);
+    let theme_row = row(&group, true);
+    let title = label("Theme", "prefs-row-title");
+    title.set_hexpand(true);
+    theme_row.append(&title);
+    let names = Theme::ALL.map(Theme::label);
+    let dropdown = gtk::DropDown::from_strings(&names);
+    dropdown.set_sensitive(false);
+    dropdown.update_property(&[gtk::accessible::Property::Label("Palobar theme")]);
+    theme_row.append(&dropdown);
+    page.append(&label("Choose the shell theme. Custom uses your own CSS files and falls back to the last selected built-in theme for missing or invalid files.", "prefs-muted"));
+
     page.append(&label("Custom Styles", "prefs-group-title"));
-    page.append(&label(
-        "Copy the default CSS files to customize Palobar. Restart Palobar to load your changes.",
-        "prefs-muted",
-    ));
+    let description = label("Copy the selected theme's CSS files to customize Palobar. Existing files are kept. Select Custom to use them, and restart Palobar after editing the files.", "prefs-muted");
+    page.append(&description);
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let copy = gtk::Button::with_label("Copy Default CSS Files");
+    let copy = gtk::Button::with_label("Copy Theme CSS Files");
+    copy.set_sensitive(false);
     let open = gtk::Button::with_label("Open Configuration Folder");
     for button in [&copy, &open] {
         button.add_css_class("prefs-btn");
@@ -482,40 +496,173 @@ fn custom_styles(page: &gtk::Box) {
     let status = label("", "prefs-muted");
     status.set_visible(false);
     page.append(&status);
+    let current = Rc::new(Cell::new(None::<ThemeSettings>));
+    let set_selection = |dropdown: &gtk::DropDown, settings: ThemeSettings| {
+        let index = Theme::ALL
+            .iter()
+            .position(|theme| *theme == settings.selected)
+            .unwrap_or_default();
+        dropdown.set_selected(index as u32);
+    };
+    let describe_base = |description: &gtk::Label, settings: ThemeSettings| {
+        description.set_text(&format!("Copy {} CSS files to customize Palobar. Existing files are kept. Select Custom to use them, and restart Palobar after editing the files.", settings.base.label()));
+    };
 
-    copy.connect_clicked({
-        let status = status.clone();
+    group.connect_map({
+        let current = current.clone();
+        let dropdown = dropdown.downgrade();
+        let copy = copy.downgrade();
+        let status = status.downgrade();
+        let description = description.downgrade();
         move |_| {
-            let message = match crate::style::copy_default_styles() {
-                Ok((copied, existing)) => {
-                    format!("CSS files copied: {copied}. Existing files kept: {existing}.")
+            let (current, dropdown, copy, status, description) = (
+                current.clone(),
+                dropdown.clone(),
+                copy.clone(),
+                status.clone(),
+                description.clone(),
+            );
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(style::read_theme_settings).await;
+                let (Some(dropdown), Some(copy), Some(status), Some(description)) = (
+                    dropdown.upgrade(),
+                    copy.upgrade(),
+                    status.upgrade(),
+                    description.upgrade(),
+                ) else {
+                    return;
+                };
+                match result {
+                    Ok(Ok(settings)) => {
+                        current.set(Some(settings));
+                        set_selection(&dropdown, settings);
+                        describe_base(&description, settings);
+                        dropdown.set_sensitive(true);
+                        copy.set_sensitive(true);
+                    }
+                    Ok(Err(error)) => show_error(
+                        &status,
+                        Some(&format!("Could not load theme settings. {error}")),
+                    ),
+                    Err(_) => show_error(&status, Some("Could not load theme settings.")),
                 }
-                Err(error) => format!("Could not copy the default CSS files. {error}"),
+            });
+        }
+    });
+    dropdown.connect_selected_notify({
+        let current = current.clone();
+        let copy = copy.downgrade();
+        let status = status.downgrade();
+        let description = description.downgrade();
+        move |dropdown| {
+            let Some(previous) = current.get() else {
+                return;
             };
-            status.set_text(&message);
-            status.set_visible(true);
+            let Some(&theme) = Theme::ALL.get(dropdown.selected() as usize) else {
+                return;
+            };
+            if theme == previous.selected || !dropdown.is_sensitive() {
+                return;
+            }
+            dropdown.set_sensitive(false);
+            if let Some(copy) = copy.upgrade() {
+                copy.set_sensitive(false);
+            }
+            let (current, dropdown, copy, status, description) = (
+                current.clone(),
+                dropdown.downgrade(),
+                copy.clone(),
+                status.clone(),
+                description.clone(),
+            );
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || style::save_theme(theme)).await;
+                let (settings, message) = match result {
+                    Ok(Ok(settings)) => {
+                        style::apply_theme(settings);
+                        (
+                            settings,
+                            format!("{} theme selected.", settings.selected.label()),
+                        )
+                    }
+                    Ok(Err(error)) => (previous, format!("Could not save theme settings. {error}")),
+                    Err(_) => (previous, "Could not save theme settings.".into()),
+                };
+                current.set(Some(settings));
+                if let Some(dropdown) = dropdown.upgrade() {
+                    set_selection(&dropdown, settings);
+                    dropdown.set_sensitive(true);
+                }
+                if let Some(copy) = copy.upgrade() {
+                    copy.set_sensitive(true);
+                }
+                if let Some(description) = description.upgrade() {
+                    describe_base(&description, settings);
+                }
+                if let Some(status) = status.upgrade() {
+                    show_error(&status, Some(&message));
+                }
+            });
+        }
+    });
+    copy.connect_clicked({
+        let status = status.downgrade();
+        move |button| {
+            let Some(settings) = current.get() else {
+                return;
+            };
+            button.set_sensitive(false);
+            let (button, status) = (button.downgrade(), status.clone());
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || style::copy_theme_styles(settings)).await;
+                let message = match result {
+                    Ok(Ok((copied, existing))) => {
+                        format!(
+                            "{} CSS files copied: {copied}. Existing files kept: {existing}.",
+                            settings.base.label()
+                        )
+                    }
+                    Ok(Err(error)) => format!("Could not copy the CSS files. {error}"),
+                    Err(_) => "Could not copy the CSS files.".into(),
+                };
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(true);
+                }
+                if let Some(status) = status.upgrade() {
+                    show_error(&status, Some(&message));
+                }
+            });
         }
     });
     open.connect_clicked(move |button| {
-        let directory = crate::style::config_directory();
-        if let Err(error) = std::fs::create_dir_all(&directory) {
-            status.set_text(&format!("Could not open the configuration folder. {error}"));
-            status.set_visible(true);
-            return;
-        }
-        let uri = gio::File::for_path(directory).uri();
         let context = button.display().app_launch_context();
         let status = status.downgrade();
         button.set_sensitive(false);
         let button = button.downgrade();
         glib::spawn_future_local(async move {
-            let result = gio::AppInfo::launch_default_for_uri_future(&uri, Some(&context)).await;
+            let directory = style::config_directory();
+            let result = gio::spawn_blocking(move || {
+                std::fs::create_dir_all(&directory).map(|()| directory)
+            })
+            .await;
+            let result = match result {
+                Ok(Ok(directory)) => {
+                    let uri = gio::File::for_path(directory).uri();
+                    gio::AppInfo::launch_default_for_uri_future(&uri, Some(&context))
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err("Could not create the configuration folder.".into()),
+            };
             if let Some(button) = button.upgrade() {
                 button.set_sensitive(true);
             }
             if let (Err(error), Some(status)) = (result, status.upgrade()) {
-                status.set_text(&format!("Could not open the configuration folder. {error}"));
-                status.set_visible(true);
+                show_error(
+                    &status,
+                    Some(&format!("Could not open the configuration folder. {error}")),
+                );
             }
         });
     });

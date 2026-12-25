@@ -1,0 +1,5 @@
+window.run-command-overlay { background: rgba(27, 31, 35, 0.92); }
+entry.run-command-entry { background: #373c41; border-color: transparent; }
+entry.run-command-entry:focus-within { background: #373c41; border-color: @palobar_accent; }
+.run-completions { background: #282c30; border-radius: 20px; }
+.run-completion-row:selected, .run-completion-row:hover { background: alpha(@palobar_accent, 0.22); }

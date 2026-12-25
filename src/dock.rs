@@ -1001,6 +1001,7 @@ pub fn run() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         }
     }
+    crate::style::prepare();
     let app = gtk::Application::builder().application_id(APP_ID).build();
     let close = gio::SimpleAction::new("close", None);
     let weak_app = app.downgrade();

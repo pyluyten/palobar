@@ -1,0 +1,14 @@
+window.launcher-window { background: alpha(@theme_bg_color, 0.91); color: @theme_fg_color; }
+.launcher-search { background: alpha(@theme_base_color, 0.85); border-color: alpha(@theme_fg_color, 0.16); color: @theme_fg_color; border-radius: 16px; }
+.launcher-search:focus-within { border-color: @palobar_accent; background: @theme_base_color; }
+.launcher-tile-label, .launcher-nav-btn, .workspace-preview-name { color: @theme_fg_color; }
+.launcher-empty { color: alpha(@theme_fg_color, 0.65); }
+.launcher-flow-child { border-radius: 18px; }
+.launcher-flow-child:hover, .launcher-nav-btn:hover { background: alpha(@theme_fg_color, 0.10); }
+.launcher-flow-child:selected, .launcher-flow-child:focus { background: alpha(@palobar_accent, 0.18); outline-color: @palobar_accent; }
+.launcher-dot { background: alpha(@theme_fg_color, 0.25); }
+.launcher-dot.active { background: @palobar_accent; }
+.workspace-preview-name { background: alpha(@theme_base_color, 0.65); }
+.workspace-preview { border-color: alpha(@theme_fg_color, 0.25); border-radius: 12px; }
+.workspace-preview.active { border-color: @palobar_accent; }
+window.overview-capture-window { background: alpha(@theme_bg_color, 0.22); }

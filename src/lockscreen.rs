@@ -425,6 +425,7 @@ fn check_enabled() -> Result<(), String> {
 }
 
 fn run_lock() -> Result<(), String> {
+    crate::style::prepare();
     check_enabled()?;
     gtk::init().map_err(|error| error.to_string())?;
     let (display, user, native) = prerequisites()?;
