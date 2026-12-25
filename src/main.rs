@@ -14,6 +14,7 @@ mod launcher;
 mod lockscreen;
 mod monitoring;
 mod notifications;
+mod online_accounts;
 mod overview;
 mod panel_popup;
 mod polkit_agent;

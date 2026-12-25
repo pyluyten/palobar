@@ -75,7 +75,7 @@ window.date-menu-window {
 }
 
 .date-menu-feed { min-width: 400px; }
-.date-menu-calendar { min-width: 250px; }
+.date-menu-calendar { min-width: 280px; }
 .date-menu-weekday, .date-muted { color: #bbb; }
 .date-menu-weekday { font-weight: 600; }
 .date-menu-date { font-size: 18px; font-weight: 700; }
@@ -131,6 +131,10 @@ window.date-menu-window {
 .date-grid-day:hover { background: rgba(255, 255, 255, 0.12); }
 .date-grid-day.today { font-weight: 700; }
 .date-grid-day:checked { color: #fff; background: @palobar_accent; }
+.date-event-dot { min-width: 4px; min-height: 4px; border-radius: 999px; background: @palobar_accent; }
+.date-grid-day:checked .date-event-dot { background: white; }
+.date-event-row { padding: 6px 6px; border-radius: 8px; background: rgba(255, 255, 255, 0.07); }
+.date-event-title { font-weight: 600; }
 
 /* Clipboard */
 window.clipboard-window {

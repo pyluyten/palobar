@@ -1,3 +1,5 @@
+#[path = "calendar/events.rs"]
+mod events;
 #[path = "calendar/media.rs"]
 mod media;
 #[path = "calendar/month.rs"]

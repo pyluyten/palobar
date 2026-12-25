@@ -10,6 +10,8 @@ pub(crate) mod keyboard;
 mod mouse;
 #[path = "preferences/multitask.rs"]
 mod multitask;
+#[path = "preferences/online_accounts.rs"]
+mod online_accounts;
 #[path = "preferences/power.rs"]
 pub(crate) mod power;
 #[path = "preferences/printers.rs"]
@@ -1064,6 +1066,11 @@ fn build(app: &gtk::Application) {
         Some("notifications"),
         "Notifications",
     );
+    stack.add_titled(
+        &online_accounts::build(),
+        Some("online-accounts"),
+        "Online Accounts",
+    );
     stack.add_titled(&research_page(&window), Some("research"), "Research");
     stack.add_titled(&mouse::build(), Some("mouse"), "Mouse");
     stack.add_titled(&keyboard::build(&window), Some("keyboard"), "Keyboard");
@@ -1087,6 +1094,11 @@ fn build(app: &gtk::Application) {
             "notifications",
             "Notifications",
             "preferences-system-notifications-symbolic",
+        ),
+        (
+            "online-accounts",
+            "Online Accounts",
+            "avatar-default-symbolic",
         ),
         ("research", "Research", "system-search-symbolic"),
         ("mouse", "Mouse", "input-mouse-symbolic"),
