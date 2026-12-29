@@ -15,6 +15,7 @@ complete -c palobar -n '__palobar_at' -a toggle -d 'Show or hide an interface el
 complete -c palobar -n '__palobar_at' -a close -d 'Close a popup or launcher'
 complete -c palobar -n '__palobar_at' -a window -d 'Focus a window across workspaces'
 complete -c palobar -n '__palobar_at' -a action -d 'Run a session action'
+complete -c palobar -n '__palobar_at' -a search -d 'Query installed SearchProvider2 providers'
 complete -c palobar -n '__palobar_at' -a screenshot -d 'Capture a screen region'
 complete -c palobar -n '__palobar_at' -a get -d 'Print session information'
 complete -c palobar -n '__palobar_at' -a service -d 'Start a Palobar service'
@@ -28,3 +29,8 @@ complete -c palobar -n '__palobar_at get' -a 'active-popup unread-count bar-stat
 complete -c palobar -n '__palobar_at service' -a global-shortcuts
 complete -c palobar -n '__palobar_at action lock' -l no-wait -d 'Request locking and return immediately'
 complete -c palobar -n '__palobar_at action power' -a 'on off'
+
+complete -c palobar -n '__palobar_at search' -l list -d 'List search providers'
+complete -c palobar -n '__palobar_at search' -l provider -d 'Query a single provider'
+complete -c palobar -n '__palobar_at search' -l subsearch -d 'Test progressive search queries'
+complete -c palobar -n '__palobar_at search' -l activate -d 'Activate a result'

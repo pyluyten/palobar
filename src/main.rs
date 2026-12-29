@@ -22,6 +22,7 @@ mod preferences;
 mod quick_settings;
 mod run_command;
 mod screenshot;
+mod search_provider;
 mod session_services;
 mod shortcut_portal;
 mod style;
@@ -54,6 +55,7 @@ Commands
   action logout                                     Log out of the current session
   action power <on|off>                             Turn the session displays on or off
   screenshot                                        Open the screen capture menu
+  search QUERY...                                   Test search providers (see search --help)
   get <active-popup|unread-count|bar-state|compositor>
   service global-shortcuts                          Start the Niri shortcut backend";
 
@@ -121,6 +123,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        (Some("search"), args) => search_provider::run(args),
         (Some("screenshot"), []) => toggle_popup(
             screenshot::ACTION,
             "io.Palobar.Capture",

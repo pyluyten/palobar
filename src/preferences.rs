@@ -353,7 +353,7 @@ fn launch_text_editor(
     Ok(())
 }
 
-fn research_page(window: &gtk::ApplicationWindow) -> gtk::Box {
+fn research_page(window: &gtk::ApplicationWindow) -> gtk::ScrolledWindow {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
     page.add_css_class("prefs-page-body");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -400,7 +400,126 @@ fn research_page(window: &gtk::ApplicationWindow) -> gtk::Box {
             status.set_text(&error);
         }
     });
-    page
+    page.append(&label("Search Providers", "prefs-group-title"));
+    page.append(&label("Enabled providers receive your launcher searches and can return results from their applications.", "prefs-muted"));
+    let providers = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    providers.add_css_class("prefs-group");
+    page.append(&providers);
+    let provider_status = label("", "prefs-muted");
+    page.append(&provider_status);
+    page.connect_map({
+        let providers = providers.downgrade();
+        let status = provider_status.downgrade();
+        move |_| {
+            let (providers, status) = (providers.clone(), status.clone());
+            glib::spawn_future_local(async move {
+                let result =
+                    gio::spawn_blocking(crate::search_provider::configured_providers).await;
+                let (Some(providers), Some(status)) = (providers.upgrade(), status.upgrade())
+                else {
+                    return;
+                };
+                while let Some(child) = providers.first_child() {
+                    providers.remove(&child);
+                }
+                let entries = match result {
+                    Ok(Ok(entries)) => entries,
+                    Ok(Err(error)) => {
+                        status.set_text(&format!("Could not load search providers. {error}"));
+                        return;
+                    }
+                    Err(_) => {
+                        status.set_text("Could not load search providers.");
+                        return;
+                    }
+                };
+                status.set_text(if entries.is_empty() {
+                    "No SearchProvider2 providers detected."
+                } else {
+                    ""
+                });
+                providers.set_visible(!entries.is_empty());
+                let count = entries.len();
+                for (index, entry) in entries.into_iter().enumerate() {
+                    let provider = entry.provider;
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                    row.add_css_class("prefs-row");
+                    if index + 1 == count {
+                        row.add_css_class("last");
+                    }
+                    let icon = provider
+                        .icon
+                        .as_deref()
+                        .and_then(|icon| gio::Icon::for_string(icon).ok())
+                        .unwrap_or_else(|| gio::ThemedIcon::new("system-search-symbolic").upcast());
+                    let icon = gtk::Image::from_gicon(&icon);
+                    icon.set_pixel_size(32);
+                    row.append(&icon);
+                    let detail = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                    detail.set_hexpand(true);
+                    detail.append(&label(&provider.name, "prefs-row-title"));
+                    let id = label(&provider.desktop_id, "prefs-muted");
+                    id.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    detail.append(&id);
+                    row.append(&detail);
+                    let toggle = gtk::Switch::builder()
+                        .active(entry.enabled)
+                        .valign(gtk::Align::Center)
+                        .build();
+                    toggle.update_property(&[gtk::accessible::Property::Label(&provider.name)]);
+                    row.append(&toggle);
+                    providers.append(&row);
+                    let saved = Rc::new(Cell::new(entry.enabled));
+                    let busy = Rc::new(Cell::new(false));
+                    let status = status.downgrade();
+                    toggle.connect_active_notify(move |toggle| {
+                        if busy.get() || toggle.is_active() == saved.get() {
+                            return;
+                        }
+                        let active = toggle.is_active();
+                        busy.set(true);
+                        toggle.set_sensitive(false);
+                        let (saved, busy, toggle, status, id) = (
+                            saved.clone(),
+                            busy.clone(),
+                            toggle.downgrade(),
+                            status.clone(),
+                            provider.desktop_id.clone(),
+                        );
+                        glib::spawn_future_local(async move {
+                            let result = gio::spawn_blocking(move || {
+                                crate::search_provider::set_enabled(&id, active)
+                            })
+                            .await;
+                            let message = match result {
+                                Ok(Ok(())) => {
+                                    saved.set(active);
+                                    String::new()
+                                }
+                                Ok(Err(error)) => {
+                                    format!("Could not save search provider settings. {error}")
+                                }
+                                Err(_) => "Could not save search provider settings.".into(),
+                            };
+                            if let Some(toggle) = toggle.upgrade() {
+                                toggle.set_active(saved.get());
+                                toggle.set_sensitive(true);
+                            }
+                            busy.set(false);
+                            if let Some(status) = status.upgrade() {
+                                status.set_text(&message);
+                            }
+                        });
+                    });
+                }
+            });
+        }
+    });
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&page)
+        .build()
 }
 
 fn append_dependency_warning(page: &gtk::Box, program: &'static str, message: &str) {

@@ -3,7 +3,7 @@ _palobar_complete() {
     COMPREPLY=()
 
     case "$COMP_CWORD" in
-        1) candidates='start quit version help open toggle close window action screenshot get service --help -h' ;;
+        1) candidates='start quit version help open toggle close window action screenshot search get service --help -h' ;;
         2)
             case "${COMP_WORDS[1]}" in
                 open) candidates='prefs command global-shortcuts workspaces launcher' ;;
@@ -13,6 +13,7 @@ _palobar_complete() {
                 action) candidates='lock logout power' ;;
                 get) candidates='active-popup unread-count bar-state compositor' ;;
                 service) candidates='global-shortcuts' ;;
+                search) candidates='--list --provider --subsearch --activate --help' ;;
                 *) return 0 ;;
             esac ;;
         3)

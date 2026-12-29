@@ -1,3 +1,6 @@
+#[path = "launcher/search.rs"]
+mod search_view;
+
 use crate::dock::{self, ApplicationsButton};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -270,6 +273,8 @@ struct Launcher {
     current_page: Cell<usize>,
     active_grid: Cell<usize>,
     pending_filter: Cell<Option<glib::SourceId>>,
+    content_stack: gtk::Stack,
+    search_view: Rc<search_view::SearchView>,
 }
 
 impl Launcher {
@@ -428,6 +433,13 @@ impl Launcher {
 
     fn schedule_filter(self: &Rc<Self>, text: String) {
         self.cancel_filter();
+        self.search_view.set_query(&text);
+        self.content_stack
+            .set_visible_child_name(if self.search_view.active() {
+                "search"
+            } else {
+                "applications"
+            });
         let weak = Rc::downgrade(self);
         let source =
             glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
@@ -453,8 +465,15 @@ impl Launcher {
             .map_or_else(Vec::new, |apps| search(apps, text));
         self.results.replace(results);
         self.current_page.set(0);
-        self.fill();
-        self.update_pages();
+        if self.search_view.active() {
+            self.empty.set_visible(false);
+            let apps = self.apps.borrow();
+            self.search_view
+                .set_apps(apps.as_deref().unwrap_or_default(), &self.results.borrow());
+        } else {
+            self.fill();
+            self.update_pages();
+        }
     }
 
     fn bind_grid(self: &Rc<Self>, grid_index: usize) {
@@ -776,6 +795,17 @@ fn build_launcher(
         .visible(false)
         .build();
     empty.add_css_class("launcher-empty");
+    let content_stack = gtk::Stack::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .build();
+    let search_view = search_view::SearchView::new();
+    search_view.root.set_halign(gtk::Align::Center);
+    search_view
+        .root
+        .set_width_request(820.min(geometry.width() - 36));
     let launcher = Rc::new(Launcher {
         window: window.downgrade(),
         apps: RefCell::default(),
@@ -792,7 +822,10 @@ fn build_launcher(
         current_page: Cell::default(),
         active_grid: Cell::default(),
         pending_filter: Cell::default(),
+        content_stack,
+        search_view,
     });
+    launcher.search_view.bind(&launcher);
     launcher.bind_grid(0);
     launcher.bind_grid(1);
 
@@ -816,7 +849,9 @@ fn build_launcher(
             if launcher.cancel_filter() {
                 launcher.filter(&entry.text());
             }
-            if let Some(&index) = launcher.results.borrow().first() {
+            if launcher.search_view.active() {
+                launcher.search_view.activate_selected(&launcher);
+            } else if let Some(&index) = launcher.results.borrow().first() {
                 launcher.launch(index);
             }
         }
@@ -923,6 +958,7 @@ fn build_launcher(
         });
     }
     container.append(&launcher.empty);
+    launcher.search_view.set_query(query);
     launcher.filter(query);
     load_catalog(&launcher, &search);
     let animated_grid = crate::animation::slide_up(&grid_row, gtk::Align::Center);
@@ -937,7 +973,20 @@ fn build_launcher(
         .build();
     app_pages.append(&animated_grid);
     app_pages.append(&launcher.dots);
-    container.append(&app_pages);
+    launcher
+        .content_stack
+        .add_named(&app_pages, Some("applications"));
+    launcher
+        .content_stack
+        .add_named(&launcher.search_view.root, Some("search"));
+    launcher
+        .content_stack
+        .set_visible_child_name(if launcher.search_view.active() {
+            "search"
+        } else {
+            "applications"
+        });
+    container.append(&launcher.content_stack);
     container.append(&dock);
     reserve_dock_space(
         &window,
@@ -961,6 +1010,7 @@ fn build_launcher(
             workspaces.upcast_ref(),
             grid_row.upcast_ref(),
             launcher.dots.upcast_ref(),
+            launcher.search_view.root.upcast_ref(),
             dock.upcast_ref(),
         ],
     );
@@ -985,13 +1035,14 @@ fn build_launcher(
         move |_| {
             if let Some(launcher) = weak.upgrade() {
                 launcher.cancel_filter();
+                launcher.search_view.cancel();
             }
         }
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let search_ref = search.downgrade();
-    keys.connect_key_pressed(move |_, key, _, modifiers| {
+    keys.connect_key_pressed(move |controller, key, _, modifiers| {
         use gdk::{Key, ModifierType};
         if key == Key::Escape {
             if let Some(window) = launcher.window.upgrade() {
@@ -1017,6 +1068,50 @@ fn build_launcher(
         let in_search = focus.as_ref().is_some_and(|widget| {
             widget == search.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&search)
         });
+        if launcher.search_view.active() {
+            launcher
+                .search_view
+                .note_timestamp(controller.current_event_time());
+            let list = &launcher.search_view.list;
+            let in_results = focus.as_ref().is_some_and(|widget| {
+                widget == list.upcast_ref::<gtk::Widget>() || widget.is_ancestor(list)
+            });
+            if in_search
+                && matches!(
+                    key,
+                    Key::Up
+                        | Key::KP_Up
+                        | Key::Down
+                        | Key::KP_Down
+                        | Key::Page_Up
+                        | Key::KP_Page_Up
+                        | Key::Page_Down
+                        | Key::KP_Page_Down
+                )
+            {
+                if launcher.cancel_filter() {
+                    launcher.filter(&search.text());
+                }
+                if launcher.search_view.focus_results(matches!(
+                    key,
+                    Key::Up | Key::KP_Up | Key::Page_Up | Key::KP_Page_Up
+                )) {
+                    return glib::Propagation::Stop;
+                }
+            }
+            if in_results
+                && (key == Key::BackSpace
+                    || key
+                        .to_unicode()
+                        .is_some_and(|character| !character.is_control()))
+            {
+                search.grab_focus();
+                controller.forward(&search);
+                return glib::Propagation::Stop;
+            }
+            // GTK handles selection, activation and scrolling in the result list.
+            return glib::Propagation::Proceed;
+        }
         let grid = &launcher.grids[launcher.active_grid.get()];
         let in_grid = focus
             .as_ref()
