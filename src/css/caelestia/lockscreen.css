@@ -1,5 +1,9 @@
-.lock-time { font-weight: 500; color: #e5e1f1; }
-.lock-date { color: #bcb6d0; }
-.lock-avatar { background: #333145; border-color: alpha(@palobar_accent, 0.72); }
-.lock-entry { background: rgba(51, 49, 69, 0.90); border-color: #4a465d; }
-.lock-entry:focus-within { background: #333145; border-color: @palobar_accent; }
+window.lock-window { background-color: #f5eee5; color: #51413b; }
+.lock-bg.prompt { filter: blur(18px) brightness(0.72); }
+.lock-time { color: #51413b; text-shadow: 0 2px 16px alpha(#fff9f6, 0.45); }
+.lock-date { color: #70594e; text-shadow: 0 1px 10px alpha(#fff9f6, 0.55); }
+.lock-avatar { background: #f3e6df; border-color: alpha(@palobar_accent, 0.72); }
+.lock-username { color: #51413b; }
+.lock-entry { background: rgba(255, 249, 246, 0.90); border-color: #e3d2c8; color: #51413b; }
+.lock-entry:focus-within { background: #fffaf7; border-color: @palobar_accent; }
+.lock-error { color: #b44d43; }

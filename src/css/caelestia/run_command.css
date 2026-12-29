@@ -1,6 +1,8 @@
-window.run-command-overlay { background: rgba(19, 19, 29, 0.92); }
-entry.run-command-entry { background: #333145; border-color: #4a465d; }
-entry.run-command-entry:focus-within { background: #333145; border-color: @palobar_accent; }
-.run-completions { background: #21212e; border-color: alpha(@palobar_accent, 0.23); border-radius: 26px; }
-.run-completion-row { border-radius: 16px; color: #e5e1f1; }
-.run-completion-row:selected, .run-completion-row:hover { background: alpha(@palobar_accent, 0.21); }
+window.run-command-overlay { background: rgba(255, 249, 246, 0.96); color: #51413b; }
+entry.run-command-entry { background: #f4e9e3; border-color: #e8d9d0; color: #51413b; }
+entry.run-command-entry:focus-within { background: #fffaf7; border-color: @palobar_accent; }
+entry.run-command-entry placeholder { color: #90796e; }
+.run-completions { background: #fff9f6; border-color: #e7d8cf; border-radius: 26px; }
+.run-completion-row { border-radius: 16px; color: #51413b; }
+.run-completion-row:selected, .run-completion-row:hover { background: alpha(@palobar_accent, 0.13); }
+entry.run-command-terminal image { color: @palobar_accent; }

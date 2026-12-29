@@ -12,3 +12,5 @@ window.launcher-window { background: alpha(@theme_bg_color, 0.91); color: @theme
 .workspace-preview { border-color: alpha(@theme_fg_color, 0.25); border-radius: 12px; }
 .workspace-preview.active { border-color: @palobar_accent; }
 window.overview-capture-window { background: alpha(@theme_bg_color, 0.22); }
+.launcher-results row:hover .launcher-result-row { background: alpha(@theme_fg_color, 0.10); }
+.launcher-results row:selected .launcher-result-row { background: alpha(@palobar_accent, 0.20); }

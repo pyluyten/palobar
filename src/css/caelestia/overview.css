@@ -1,11 +1,16 @@
-window.launcher-window { background: rgba(19, 19, 29, 0.96); color: #e5e1f1; }
-.launcher-search { background: #333145; border-color: #4a465d; }
-.launcher-search:focus-within { background: #333145; border-color: @palobar_accent; }
+window.launcher-window { background: rgba(255, 249, 246, 0.97); color: #51413b; }
+.launcher-search { background: #f4e9e3; border-color: #e8d9d0; color: #51413b; }
+.launcher-search:focus-within { background: #fffaf7; border-color: @palobar_accent; }
+.launcher-nav-btn, .launcher-tile-label { color: #51413b; }
+.launcher-nav-btn:hover, .launcher-flow-child:hover { background: alpha(@palobar_accent, 0.08); }
 .launcher-flow-child { border-radius: 26px; }
-.launcher-flow-child:selected, .launcher-flow-child:focus { background: alpha(@palobar_accent, 0.23); outline-color: @palobar_accent; }
-.launcher-dot { background: #77718d; }
+.launcher-flow-child:selected, .launcher-flow-child:focus { background: alpha(@palobar_accent, 0.15); outline-color: @palobar_accent; }
+.launcher-dot { background: #d4c2b8; }
 .launcher-dot.active { background: @palobar_accent; }
-.workspace-preview-name { background: #292737; color: #e5e1f1; border-radius: 14px; }
-.workspace-preview { border-radius: 16px; border-color: #4a465d; }
+.launcher-empty { color: #90796e; }
+.workspace-preview-name { background: #f3e8e2; color: #51413b; border-radius: 14px; }
+.workspace-preview { background: #fffaf7; border-color: #e7d8cf; border-radius: 16px; }
+.workspace-preview.wallpaper-unavailable { background-color: alpha(@palobar_accent, 0.12); }
 .workspace-preview.active { border-color: @palobar_accent; }
-window.overview-capture-window { background: rgba(19, 19, 29, 0.40); }
+.workspace-preview-icon { background: alpha(#fff9f6, 0.88); }
+window.overview-capture-window { background: rgba(112, 80, 65, 0.16); }

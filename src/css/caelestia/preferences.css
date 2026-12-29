@@ -1,7 +1,12 @@
-.prefs-sidebar { background: mix(@theme_bg_color, @palobar_accent, 0.08); border-right-color: alpha(@palobar_accent, 0.20); }
-.prefs-navigation row { border-radius: 999px; }
-.prefs-navigation row:selected { background: alpha(@palobar_accent, 0.24); color: @theme_fg_color; }
-.prefs-group { background: mix(@theme_base_color, @palobar_accent, 0.035); border-radius: 20px; border-color: alpha(@palobar_accent, 0.15); box-shadow: none; }
+window.prefs-window { background-color: #fff9f6; color: #51413b; }
+.prefs-sidebar { background: #f7efeb; border-right-color: #e7d8cf; }
+.prefs-navigation row { border-radius: 999px; color: #51413b; }
+.prefs-navigation row:hover { background: alpha(@palobar_accent, 0.08); }
+.prefs-navigation row:selected { background: alpha(@palobar_accent, 0.16); color: #51413b; }
+.prefs-group { background: #fffaf7; border-radius: 20px; border-color: #e7d8cf; box-shadow: none; }
+.prefs-group-title, .prefs-row-title { color: #51413b; }
+.prefs-row { border-bottom-color: #efe4de; }
+.prefs-muted { color: #90796e; }
 .prefs-btn { border-radius: 999px; }
 .prefs-style-card.selected { border-color: @palobar_accent; }
 .prefs-notification-switch:checked { background-color: @palobar_accent; }

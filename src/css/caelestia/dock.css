@@ -1,6 +1,6 @@
-window.standalone-dock { color: #e5e1f1; }
-.dock { background: rgba(28, 28, 41, 0.96); border-color: alpha(@palobar_accent, 0.35); border-radius: 38px; }
-.dock-item { background: #333145; border-radius: 25px; }
-.dock-item:hover { background: alpha(@palobar_accent, 0.26); }
+window.standalone-dock { color: #51413b; }
+.dock { background: rgba(255, 249, 246, 0.96); border-color: #e7d8cf; border-radius: 38px; box-shadow: 0 8px 24px alpha(#59463f, 0.16); }
+.dock-item { background: #f3e6df; border-radius: 25px; color: #51413b; }
+.dock-item:hover { background: alpha(@palobar_accent, 0.14); }
 .dock-dot { background: @palobar_accent; }
-.dock-menu > contents, .dock-menu > arrow { background: #21212e; color: #e5e1f1; }
+.dock-menu > contents, .dock-menu > arrow { background: #fff9f6; color: #51413b; }
