@@ -164,6 +164,310 @@ fn application_row(
     group.append(&row);
 }
 
+fn terminal_options() -> Vec<(String, String)> {
+    let mut apps: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter_map(|app| {
+            let desktop = app.downcast::<gio::DesktopAppInfo>().ok()?;
+            if !desktop.should_show()
+                || !desktop
+                    .categories()?
+                    .split(';')
+                    .any(|category| category == "TerminalEmulator")
+            {
+                return None;
+            }
+            Some((
+                desktop.id()?.to_string(),
+                desktop.display_name().to_string(),
+            ))
+        })
+        .collect();
+    apps.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+    apps.dedup_by(|left, right| left.0 == right.0);
+    apps
+}
+
+fn terminal_list_path() -> PathBuf {
+    glib::user_config_dir().join("xdg-terminals.list")
+}
+
+fn read_terminal_list(path: &std::path::Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn preferred_terminal(contents: &str) -> Option<&str> {
+    contents.lines().map(str::trim).find(|line| {
+        !line.is_empty()
+            && !line.starts_with(['#', '/', '-', '+'])
+            && line
+                .split(':')
+                .next()
+                .is_some_and(|id| id.ends_with(".desktop"))
+    })
+}
+
+fn prioritize_terminal(contents: &str, id: &str) -> String {
+    let mut updated = format!("{id}\n");
+    for line in contents.split_inclusive('\n') {
+        if line.trim() == id {
+            continue;
+        }
+        updated.push_str(line);
+    }
+    updated
+}
+
+fn save_terminal_preference(path: &std::path::Path, id: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or("Could not locate the XDG configuration directory.")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let file = gio::File::for_path(path);
+    for _ in 0..3 {
+        match file.load_contents(gio::Cancellable::NONE) {
+            Ok((contents, etag)) => {
+                let contents = std::str::from_utf8(&contents).map_err(|error| error.to_string())?;
+                let updated = prioritize_terminal(contents, id);
+                match file.replace_contents(
+                    updated.as_bytes(),
+                    etag.as_deref(),
+                    false,
+                    gio::FileCreateFlags::NONE,
+                    gio::Cancellable::NONE,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(error) if error.matches(gio::IOErrorEnum::WrongEtag) => continue,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(error) if error.matches(gio::IOErrorEnum::NotFound) => {
+                use std::io::Write;
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                {
+                    Ok(mut file) => {
+                        return writeln!(file, "{id}").map_err(|error| error.to_string())
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("Terminal preferences changed repeatedly while saving. Please try again.".into())
+}
+
+fn terminal_setting(page: &gtk::Box) {
+    page.append(&label("Terminal", "prefs-group-title"));
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    group.add_css_class("prefs-group");
+    let row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    for class in ["prefs-row", "last"] {
+        row.add_css_class(class);
+    }
+    row.append(&label("Default Terminal", "prefs-row-title"));
+    row.append(&label("Choose the preferred terminal for applications using xdg-terminal-exec. You can also edit the XDG list directly. Desktop-specific lists can take priority.", "prefs-muted"));
+    let picker = gtk::ComboBoxText::new();
+    picker.set_hexpand(true);
+    picker.update_property(&[gtk::accessible::Property::Label("Default Terminal")]);
+    let apply = gtk::Button::with_label("Apply");
+    let edit = gtk::Button::with_label("Edit List");
+    let reload = gtk::Button::from_icon_name("view-refresh-symbolic");
+    reload.set_tooltip_text(Some("Reload terminal preferences"));
+    for button in [&apply, &edit, &reload] {
+        button.add_css_class("prefs-btn");
+    }
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    controls.append(&picker);
+    controls.append(&apply);
+    controls.append(&edit);
+    controls.append(&reload);
+    row.append(&controls);
+    let path = terminal_list_path();
+    let location = label(&path.to_string_lossy(), "prefs-muted");
+    location.set_selectable(true);
+    location.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    row.append(&location);
+    let status = label("Loading…", "prefs-muted");
+    row.append(&status);
+    group.append(&row);
+    controls.set_sensitive(false);
+
+    let busy = Rc::new(Cell::new(false));
+    let refresh = Rc::new({
+        let busy = busy.clone();
+        let (picker, apply, controls, status) = (
+            picker.downgrade(),
+            apply.downgrade(),
+            controls.downgrade(),
+            status.downgrade(),
+        );
+        move || {
+            let (Some(picker), Some(apply), Some(controls), Some(status)) = (
+                picker.upgrade(),
+                apply.upgrade(),
+                controls.upgrade(),
+                status.upgrade(),
+            ) else {
+                return;
+            };
+            if busy.replace(true) {
+                return;
+            }
+            controls.set_sensitive(false);
+            status.set_text("Loading…");
+            let busy = busy.clone();
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(|| {
+                    let contents = read_terminal_list(&terminal_list_path())?;
+                    let installed = glib::find_program_in_path("xdg-terminal-exec").is_some();
+                    Ok::<_, String>((
+                        terminal_options(),
+                        preferred_terminal(&contents).map(str::to_owned),
+                        installed,
+                    ))
+                })
+                .await;
+                picker.remove_all();
+                picker.append(None, "Choose an installed terminal");
+                match result {
+                    Ok(Ok((apps, preferred, installed))) => {
+                        for (id, name) in apps {
+                            picker.append(Some(&id), &name);
+                        }
+                        if let Some(id) = preferred {
+                            if !picker.set_active_id(Some(&id)) {
+                                picker.append(Some(&id), &id);
+                                picker.set_active_id(Some(&id));
+                            }
+                        } else {
+                            picker.set_active(Some(0));
+                        }
+                        status.set_text(if installed {
+                            "xdg-terminal-exec is available."
+                        } else {
+                            "xdg-terminal-exec is not installed or is not in PATH."
+                        });
+                    }
+                    Ok(Err(error)) => {
+                        status.set_text(&format!("Could not read terminal preferences: {error}"))
+                    }
+                    Err(_) => status.set_text("Could not load terminal preferences."),
+                }
+                apply.set_sensitive(picker.active_id().is_some());
+                busy.set(false);
+                controls.set_sensitive(true);
+            });
+        }
+    });
+    picker.connect_changed({
+        let apply = apply.downgrade();
+        move |picker| {
+            if let Some(apply) = apply.upgrade() {
+                apply.set_sensitive(picker.active_id().is_some());
+            }
+        }
+    });
+    reload.connect_clicked({
+        let refresh = refresh.clone();
+        move |_| refresh()
+    });
+    group.connect_map({
+        let refresh = refresh.clone();
+        move |_| refresh()
+    });
+    apply.connect_clicked({
+        let busy = busy.clone();
+        let (picker, controls, status, refresh) = (
+            picker.downgrade(),
+            controls.downgrade(),
+            status.downgrade(),
+            refresh.clone(),
+        );
+        move |_| {
+            let (Some(picker), Some(controls), Some(status)) =
+                (picker.upgrade(), controls.upgrade(), status.upgrade())
+            else {
+                return;
+            };
+            let Some(id) = picker.active_id() else {
+                return;
+            };
+            if busy.replace(true) {
+                return;
+            }
+            let id = id.to_string();
+            let refresh = refresh.clone();
+            let busy = busy.clone();
+            controls.set_sensitive(false);
+            status.set_text("Saving…");
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || {
+                    save_terminal_preference(&terminal_list_path(), &id)
+                })
+                .await;
+                busy.set(false);
+                controls.set_sensitive(true);
+                match result {
+                    Ok(Ok(())) => refresh(),
+                    Ok(Err(error)) => {
+                        status.set_text(&format!("Could not save terminal preferences: {error}"))
+                    }
+                    Err(_) => status.set_text("Could not save terminal preferences."),
+                }
+            });
+        }
+    });
+    edit.connect_clicked({
+        let status = status.downgrade();
+        move |button| {
+            let (button, status, path) = (button.downgrade(), status.clone(), path.clone());
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(false);
+            }
+            glib::spawn_future_local(async move {
+                let result = gio::spawn_blocking(move || {
+                    let parent = path
+                        .parent()
+                        .ok_or("Could not locate the XDG configuration directory.")?;
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                    match std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                    {
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
+                    super::launch_text_editor(&gio::File::for_path(path), None)
+                })
+                .await;
+                if let Some(button) = button.upgrade() {
+                    button.set_sensitive(true);
+                }
+                if let Some(status) = status.upgrade() {
+                    match result {
+                        Ok(Ok(())) => status.set_text("Use Reload after saving your changes."),
+                        Ok(Err(error)) => status
+                            .set_text(&format!("Could not open terminal preferences: {error}")),
+                        Err(_) => status.set_text("Could not open terminal preferences."),
+                    }
+                }
+            });
+        }
+    });
+    page.append(&group);
+}
+
 fn default_applications(page: &gtk::Box, apps: &[(String, String)]) {
     page.append(&label("XDG Defaults", "prefs-group-title"));
     let xdg = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -207,10 +511,11 @@ fn default_applications(page: &gtk::Box, apps: &[(String, String)]) {
         row.add_css_class("last");
     }
     page.append(&xdg);
+    terminal_setting(page);
 
     page.append(&label("Environment Variables", "prefs-group-title"));
     page.append(&label(
-        "When present, Palobar loads ~/.config/environment.d/envvars.conf when starting the session. Set variables there to pass them to the panel and apps it launches.",
+        "Environment variables available to this Palobar process.",
         "prefs-muted",
     ));
     let environment = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1252,6 +1557,24 @@ async fn set_palobar_notifications(enabled: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_preference_preserves_manual_entries_and_comments() {
+        let original = "# Preferred terminals\nother.desktop\n/disable_cache\n  test.desktop  \nother.desktop:action\n-blocked.desktop\n\n";
+        let updated = super::prioritize_terminal(original, "test.desktop");
+        assert_eq!(updated, "test.desktop\n# Preferred terminals\nother.desktop\n/disable_cache\nother.desktop:action\n-blocked.desktop\n\n");
+        assert_eq!(super::preferred_terminal(&updated), Some("test.desktop"));
+        assert_eq!(
+            super::prioritize_terminal(&updated, "test.desktop"),
+            updated
+        );
+        assert_eq!(
+            super::preferred_terminal(
+                "# Comment\n/disable_cache\n-blocked.desktop\nother.desktop:action\n"
+            ),
+            Some("other.desktop:action")
+        );
+    }
+
     use super::portal_status;
 
     #[test]
