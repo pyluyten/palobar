@@ -1,6 +1,17 @@
 **agnostic convenience shell**
 
-palobar is a cheap clone of GNOME visual style for niri, sway or hyprland, and a control-center. It *may* also be used for various services which may be disabled independantly : notification agent, polkit agent, wallpaper service, lockscreen, to easier having a desktop UX with a tiling wm. Niri only : may also be used as global shortcuts agent.
+palobar is a cheap clone of GNOME visual style for niri, sway or hyprland, and a control-center. It *may* also be used for various services which may be disabled independantly.
+
+| feature            | comment                               |
+| ------------------ | ------------------------------------- |
+| notification agent | + notification panel like gnome       |
+| wallpaper          | swaybg frontend                       |
+| lockscreen         | native lock but uses swayidle         |
+| clipboard history  |                                       |
+| search providers   | gnome apps provide results to palobar |
+| online calendar    | use secret ical                       |
+| global shortcuts   | niri only                             |
+| polkit agent       |                                       |
 
 See Compositors support.
 
